@@ -2,8 +2,6 @@
 
 **Point accuracy and interval calibration of remaining-useful-life (RUL) models on NASA C-MAPSS**
 
-> **Status:** draft. All experiments are finished; the thesis text is under revision.
-
 ---
 
 ## Research question
