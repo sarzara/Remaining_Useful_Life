@@ -72,8 +72,8 @@ def main(fd, seed):
     S, T = load(fd, "train"), load(fd, "test")
     fit_u, val_u, cal_u = RM.split_engines(S.unit.values, seed)
     stats = regime_stats(S[S.unit.isin(np.r_[fit_u, val_u])])
-    Xs, _ = normalise(S, stats)
-    Xt, _ = normalise(T, stats)
+    Xs = normalise(S, stats)
+    Xt = normalise(T, stats)
 
     def sub(units):
         m = S.unit.isin(units).values

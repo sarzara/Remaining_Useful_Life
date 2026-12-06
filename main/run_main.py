@@ -2,7 +2,7 @@
 
 Saves, for the official test set (last window per engine):
   point predictions, native interval bounds at every nominal level, and the
-  split-conformal half-width q_L for every level, for Ridge, LightGBM and LSTM.
+  split-conformal half-width q_L for every level, for Ridge, gradient boosting and LSTM.
 No metric is computed here.
 
 Usage: python run_main.py FD001 0
@@ -33,6 +33,8 @@ SCALE = float(RUL_CAP)
 
 # ---------------------------------------------------------------- splits
 def split_engines(units, seed):
+    """Shuffle the engines and split them: 70% for model development (of which
+    15% validation, the rest fitting) and 30% for calibration."""
     rng = np.random.default_rng(seed)
     u = rng.permutation(np.unique(units))
     n_tr = int(round(0.70 * len(u)))
@@ -45,6 +47,8 @@ def split_engines(units, seed):
 
 # ---------------------------------------------------------------- LSTM
 class LSTMNet(nn.Module):
+    """Two-layer LSTM; the last hidden state goes through a dense layer and then
+    into two outputs: the mean and the log-variance of the RUL (scaled by 125)."""
     def __init__(self, n_feat, hidden=32, p=0.1):
         super().__init__()
         self.lstm = nn.LSTM(n_feat, hidden, num_layers=2, batch_first=True, dropout=p)
@@ -58,7 +62,9 @@ class LSTMNet(nn.Module):
 
 
 def train_lstm(Xf, yf, Xv, yv, seed, max_epochs=60, patience=8, bs=256):
-    torch.manual_seed(seed); np.random.seed(seed)
+    """Train with the beta-NLL loss; keep the weights of the best validation epoch."""
+    torch.manual_seed(seed)
+    np.random.seed(seed)
     m = LSTMNet(Xf.shape[-1])
     opt = torch.optim.Adam(m.parameters(), lr=1e-3, weight_decay=1e-4)
     Xf_t, yf_t, Xv_t = torch.from_numpy(Xf), torch.from_numpy(yf / SCALE), torch.from_numpy(Xv)
@@ -71,7 +77,10 @@ def train_lstm(Xf, yf, Xv, yv, seed, max_epochs=60, patience=8, bs=256):
             b = perm[i:i + bs]
             mu, lv = m(Xf_t[b])
             loss = beta_nll(mu, lv, yf_t[b], 0.5)
-            opt.zero_grad(); loss.backward(); opt.step()
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+        # early stopping on the Gaussian NLL of the validation engines
         mu, var = predict_lstm(m, Xv)
         nll = float(np.mean(0.5 * np.log(2 * np.pi * var) + 0.5 * (yv - mu) ** 2 / var))
         if nll < best - 1e-4:
@@ -91,12 +100,15 @@ def predict_lstm(m, X, bs=4096):
     mus, vs = [], []
     for i in range(0, len(X), bs):
         mu, lv = m(torch.from_numpy(X[i:i + bs]))
-        mus.append(mu.numpy() * SCALE); vs.append(lv.exp().numpy() * SCALE ** 2)
+        mus.append(mu.numpy() * SCALE)            # back to cycles
+        vs.append(lv.exp().numpy() * SCALE ** 2)
     return np.concatenate(mus), np.concatenate(vs)
 
 
 # ---------------------------------------------------------------- Ridge / LightGBM
 def fit_ridge(Ff, yf, Fv, yv):
+    """Ridge on standardised features. The penalty is chosen by validation MSE;
+    sigma, used for the native Gaussian interval, is the validation RMSE."""
     from sklearn.linear_model import Ridge
     from sklearn.preprocessing import StandardScaler
     sc = StandardScaler().fit(Ff)
@@ -139,11 +151,11 @@ def fit_lgbm(Ff, yf, Fv, yv, seed):
 
 # ---------------------------------------------------------------- conformal
 def conformal_q(pred_cal, y_cal, units_cal, level):
-    """Engine-weighted split-conformal half-width with the +inf atom (finite-sample
-    correction (1-a)(1+1/n_engines); returns inf when too few engines). Coverage is
-    approximate/conservative for engine-weighted pooling, not exact."""
-    R = np.abs(y_cal - pred_cal)
-    return float(C._wq_aug(R[None, :], C.unit_weights(units_cal), np.ones(1), level)[0])
+    """Half-width of the split-conformal interval: the engine-weighted quantile of
+    the absolute residuals on the calibration engines, with the finite-sample
+    correction (infinite when there are too few engines for the level)."""
+    residuals = np.abs(y_cal - pred_cal)
+    return C.conformal_quantile(residuals, C.unit_weights(units_cal), level)
 
 
 # ---------------------------------------------------------------- main
@@ -152,9 +164,10 @@ def main(fd, seed):
     OUT.mkdir(parents=True, exist_ok=True)
     S, T = load(fd, "train"), load(fd, "test")
     fit_u, val_u, cal_u = split_engines(S.unit.values, seed)
-    stats = regime_stats(S[S.unit.isin(np.r_[fit_u, val_u])])   # training engines only
-    Xs, _ = normalise(S, stats)
-    Xt, _ = normalise(T, stats)
+    # normalisation statistics from the training and validation engines only
+    stats = regime_stats(S[S.unit.isin(np.r_[fit_u, val_u])])
+    Xs = normalise(S, stats)
+    Xt = normalise(T, stats)
 
     def sub(units):
         m = S.unit.isin(units).values
@@ -179,24 +192,36 @@ def main(fd, seed):
     # Ridge
     rp, rinfo = fit_ridge(Ff, yf, Fv, yv)
     p_te = rp(Fte)
-    store("ridge", p_te, rp(Fc), {L: (p_te - norm.ppf(.5 + L / 2) * rinfo["sigma"],
-                                      p_te + norm.ppf(.5 + L / 2) * rinfo["sigma"]) for L in LEVELS})
+    native = {}
+    for L in LEVELS:
+        z = norm.ppf(0.5 + L / 2)                 # e.g. 1.645 for L = 0.90
+        native[L] = (p_te - z * rinfo["sigma"], p_te + z * rinfo["sigma"])
+    store("ridge", p_te, rp(Fc), native)
     meta["ridge"] = rinfo
 
     # LightGBM
     gp, gq, ginfo = fit_lgbm(Ff, yf, Fv, yv, seed)
-    Q = gq(Fte); qi = {q: i for i, q in enumerate(QUANTS)}
+    Q = gq(Fte)
+    column = {q: i for i, q in enumerate(QUANTS)}
     p_te = gp(Fte)
-    store("gbm", p_te, gp(Fc), {L: (Q[:, qi[round((1 - L) / 2, 3)]], Q[:, qi[round((1 + L) / 2, 3)]]) for L in LEVELS})
+    native = {}
+    for L in LEVELS:
+        q_low, q_high = round((1 - L) / 2, 3), round((1 + L) / 2, 3)   # e.g. 0.05 and 0.95 for L = 0.90
+        native[L] = (Q[:, column[q_low]], Q[:, column[q_high]])
+    store("gbm", p_te, gp(Fc), native)
     meta["gbm"] = ginfo
 
     # LSTM
     net, linfo = train_lstm(Xf, yf, Xv, yv, seed=1000 + seed)
     mu_te, var_te = predict_lstm(net, Xte)
     mu_c, _ = predict_lstm(net, Xc)
-    s = np.sqrt(var_te)
-    store("lstm", mu_te, mu_c, {L: (mu_te - norm.ppf(.5 + L / 2) * s, mu_te + norm.ppf(.5 + L / 2) * s) for L in LEVELS})
-    out["lstm_sd"] = s
+    sd_te = np.sqrt(var_te)
+    native = {}
+    for L in LEVELS:
+        z = norm.ppf(0.5 + L / 2)
+        native[L] = (mu_te - z * sd_te, mu_te + z * sd_te)
+    store("lstm", mu_te, mu_c, native)
+    out["lstm_sd"] = sd_te
     meta["lstm"] = linfo
 
     # validation-set point error (for reporting model fit; never used for selection beyond pre-registered rules)
@@ -204,11 +229,13 @@ def main(fd, seed):
                         "gbm": float(np.sqrt(np.mean((gp(Fv) - yv) ** 2))),
                         "lstm": float(np.sqrt(np.mean((predict_lstm(net, Xv)[0] - yv) ** 2)))}
     vcov = {}
-    pv_r = rp(Fv); Qv = gq(Fv); mv, vv = predict_lstm(net, Xv)
+    pv_r = rp(Fv)
+    Qv = gq(Fv)
+    mv, vv = predict_lstm(net, Xv)
     for L in LEVELS:
         z_ = norm.ppf(.5 + L / 2)
         vcov[str(L)] = {"ridge": float(np.mean(np.abs(yv - pv_r) <= z_ * rinfo["sigma"])),
-                        "gbm": float(np.mean((yv >= Qv[:, qi[round((1 - L) / 2, 3)]]) & (yv <= Qv[:, qi[round((1 + L) / 2, 3)]]))),
+                        "gbm": float(np.mean((yv >= Qv[:, column[round((1 - L) / 2, 3)]]) & (yv <= Qv[:, column[round((1 + L) / 2, 3)]]))),
                         "lstm": float(np.mean(np.abs(yv - mv) <= z_ * np.sqrt(vv)))}
     meta["val_native_coverage_windows"] = vcov
     np.savez_compressed(OUT / f"{fd}_seed{seed}.npz", **out)

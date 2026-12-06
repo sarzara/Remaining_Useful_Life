@@ -30,7 +30,7 @@ for fd in ("FD001", "FD004"):
                              "native_width_90": float(w[s].mean())})
         # calibration-engine coverage of the conformal half-width (reconstruct calibration labels deterministically)
         S = load(fd, "train"); fit_u, val_u, cal_u = split_engines(S.unit.values, seed)
-        st = regime_stats(S[S.unit.isin(np.r_[fit_u, val_u])]); Xs, _ = normalise(S, st)
+        st = regime_stats(S[S.unit.isin(np.r_[fit_u, val_u])]); Xs = normalise(S, st)
         msk = S.unit.isin(cal_u).values
         _, yc, _, uc = windows(S[msk].reset_index(drop=True), Xs[msk])
         wts = C.unit_weights(uc); wts = wts / wts.sum()

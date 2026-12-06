@@ -37,7 +37,7 @@ QI = {q: i for i, q in enumerate(QUANTS)}
 
 def cq(scores, w, L):
     """Engine-weighted conformal quantile of arbitrary non-conformity scores (same correction as the main study)."""
-    return float(C._wq_aug(scores[None, :], w, np.ones(1), L)[0])
+    return C.conformal_quantile(scores, w, L)
 
 
 @torch.no_grad()
@@ -70,8 +70,8 @@ def main(fd, seed):
     S, T = load(fd, "train"), load(fd, "test")
     fit_u, val_u, cal_u = RM.split_engines(S.unit.values, seed)
     stats = regime_stats(S[S.unit.isin(np.r_[fit_u, val_u])])
-    Xs, _ = normalise(S, stats)
-    Xt, _ = normalise(T, stats)
+    Xs = normalise(S, stats)
+    Xt = normalise(T, stats)
 
     def sub(units):
         m = S.unit.isin(units).values

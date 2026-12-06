@@ -147,7 +147,7 @@ def lstm_tail_diagnostic():
         for f in sorted(RAWR.glob(f"{fd}_seed*.npz")):
             seed = int(f.stem.split("seed")[1]); r = np.load(f)
             fit_u, val_u, cal_u = RM.split_engines(S.unit.values, seed)
-            Xs, _ = normalise(S, regime_stats(S[S.unit.isin(np.r_[fit_u, val_u])]))
+            Xs = normalise(S, regime_stats(S[S.unit.isin(np.r_[fit_u, val_u])]))
             m = S.unit.isin(cal_u).values
             _, _, _, uc = windows(S[m].reset_index(drop=True), Xs[m])
             w = C.unit_weights(uc); w = w / w.sum()

@@ -1,11 +1,8 @@
-"""C-MAPSS data loading, regime-wise normalisation and windowing.
+"""C-MAPSS data: loading, per-regime normalisation and windowing.
 
-Design rules (enforced here, audited in review):
-  * All splits are by engine unit, never by window.
-  * Normalisation statistics are fit on training units only (per fold).
-  * Regimes unseen in the source are normalised with statistics from the
-    *unlabelled* target inputs (label-free, transductive). This is stated
-    explicitly in the thesis as a form of unsupervised alignment.
+Rules followed everywhere:
+  * all splits are by engine, never by window;
+  * normalisation statistics come from the training and validation engines only.
 """
 from __future__ import annotations
 
@@ -23,6 +20,8 @@ WINDOW = 30
 
 
 def load(fd: str, split: str) -> pd.DataFrame:
+    """Read one subset ("FD001", ...) and add the operating regime and the RUL.
+    For the test split the RUL at the last cycle comes from the official RUL file."""
     df = pd.read_csv(RAW / f"{split}_{fd}.txt", sep=r"\s+", header=None, names=COLS)
     df["regime"] = np.abs(df["s1"].values[:, None] - ALTITUDES[None, :]).argmin(1)
     if split == "train":
@@ -37,32 +36,31 @@ def load(fd: str, split: str) -> pd.DataFrame:
 
 
 def regime_stats(df: pd.DataFrame) -> dict:
+    """Mean and standard deviation of every sensor within each operating regime."""
     g = df.groupby("regime")[SENSORS]
     mu, sd = g.mean(), g.std().replace(0, 1.0).fillna(1.0)
     return {r: (mu.loc[r].values, sd.loc[r].values) for r in mu.index}
 
 
-def normalise(df: pd.DataFrame, src_stats: dict, tgt_stats: dict | None = None):
-    """Per-regime z-score. Source stats preferred; unseen regimes fall back to
-    label-free target stats. Returns array and fraction of rows using fallback."""
+def normalise(df: pd.DataFrame, stats: dict) -> np.ndarray:
+    """z-score every sensor within its operating regime, using the given
+    per-regime means and standard deviations."""
     X = df[SENSORS].values.astype(np.float32).copy()
-    fallback = 0
-    for r in np.unique(df["regime"].values):
-        m = df["regime"].values == r
-        if r in src_stats:
-            mu, sd = src_stats[r]
-        elif tgt_stats is not None and r in tgt_stats:
-            mu, sd = tgt_stats[r]
-            fallback += m.sum()
-        else:
+    regimes = df["regime"].values
+    for r in np.unique(regimes):
+        if r not in stats:
             raise ValueError(f"No statistics for regime {r}")
-        X[m] = (X[m] - mu) / sd
-    return X, fallback / len(df)
+        mu, sd = stats[r]
+        rows = regimes == r
+        X[rows] = (X[rows] - mu) / sd
+    return X
 
 
 def windows(df: pd.DataFrame, X: np.ndarray, last_only: bool = False):
-    """Sliding windows per unit; units shorter than WINDOW are edge-padded with
-    their first observation. Returns (Xw, y_capped, y_raw, unit_ids, rul_true)."""
+    """Sliding windows of WINDOW cycles per engine. Engines shorter than WINDOW
+    are padded at the start by repeating their first observation.
+    With last_only=True only the last window of each engine is returned (test set).
+    Returns (windows, capped RUL, uncapped RUL, engine id) for every window."""
     xs, yc, yr, us = [], [], [], []
     for u, idx in df.groupby("unit").indices.items():
         xu = X[idx]
@@ -80,9 +78,3 @@ def windows(df: pd.DataFrame, X: np.ndarray, last_only: bool = False):
             yc.append(rc[j]); yr.append(rr[j]); us.append(u)
     return (np.stack(xs).astype(np.float32), np.array(yc, np.float32),
             np.array(yr, np.float32), np.array(us))
-
-
-def unit_folds(units: np.ndarray, k: int, seed: int) -> list[np.ndarray]:
-    rng = np.random.default_rng(seed)
-    u = rng.permutation(np.unique(units))
-    return np.array_split(u, k)
