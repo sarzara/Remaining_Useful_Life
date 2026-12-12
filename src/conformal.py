@@ -9,6 +9,7 @@ Caveat: the weighting targets a test point drawn uniformly from the windows of a
 new engine. The official test set has one truncated window per engine, which is
 a slightly different distribution, so coverage there is approximate.
 """
+
 from __future__ import annotations
 
 import numpy as np
@@ -20,7 +21,9 @@ def unit_weights(units: np.ndarray) -> np.ndarray:
     return 1.0 / windows_per_engine[engine_index]
 
 
-def conformal_quantile(scores: np.ndarray, weights: np.ndarray, level: float, test_weight: float = 1.0) -> float:
+def conformal_quantile(
+    scores: np.ndarray, weights: np.ndarray, level: float, test_weight: float = 1.0
+) -> float:
     """Weighted conformal quantile of the calibration scores at the given level.
 
     The test engine is added as one extra point at +infinity with weight

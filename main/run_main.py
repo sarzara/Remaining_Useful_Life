@@ -7,6 +7,7 @@ No metric is computed here.
 
 Usage: python run_main.py FD001 0
 """
+
 from __future__ import annotations
 
 import json
@@ -49,6 +50,7 @@ def split_engines(units, seed):
 class LSTMNet(nn.Module):
     """Two-layer LSTM; the last hidden state goes through a dense layer and then
     into two outputs: the mean and the log-variance of the RUL (scaled by 125)."""
+
     def __init__(self, n_feat, hidden=32, p=0.1):
         super().__init__()
         self.lstm = nn.LSTM(n_feat, hidden, num_layers=2, batch_first=True, dropout=p)
@@ -67,14 +69,14 @@ def train_lstm(Xf, yf, Xv, yv, seed, max_epochs=60, patience=8, bs=256):
     np.random.seed(seed)
     m = LSTMNet(Xf.shape[-1])
     opt = torch.optim.Adam(m.parameters(), lr=1e-3, weight_decay=1e-4)
-    Xf_t, yf_t, Xv_t = torch.from_numpy(Xf), torch.from_numpy(yf / SCALE), torch.from_numpy(Xv)
+    Xf_t, yf_t = torch.from_numpy(Xf), torch.from_numpy(yf / SCALE)
     g = torch.Generator().manual_seed(seed)
     best, state, bad, ep = np.inf, None, 0, 0
     for ep in range(max_epochs):
         m.train()
         perm = torch.randperm(len(Xf_t), generator=g)
         for i in range(0, len(perm), bs):
-            b = perm[i:i + bs]
+            b = perm[i : i + bs]
             mu, lv = m(Xf_t[b])
             loss = beta_nll(mu, lv, yf_t[b], 0.5)
             opt.zero_grad()
@@ -99,9 +101,9 @@ def predict_lstm(m, X, bs=4096):
     m.eval()
     mus, vs = [], []
     for i in range(0, len(X), bs):
-        mu, lv = m(torch.from_numpy(X[i:i + bs]))
-        mus.append(mu.numpy() * SCALE)            # back to cycles
-        vs.append(lv.exp().numpy() * SCALE ** 2)
+        mu, lv = m(torch.from_numpy(X[i : i + bs]))
+        mus.append(mu.numpy() * SCALE)  # back to cycles
+        vs.append(lv.exp().numpy() * SCALE**2)
     return np.concatenate(mus), np.concatenate(vs)
 
 
@@ -111,6 +113,7 @@ def fit_ridge(Ff, yf, Fv, yv):
     sigma, used for the native Gaussian interval, is the validation RMSE."""
     from sklearn.linear_model import Ridge
     from sklearn.preprocessing import StandardScaler
+
     sc = StandardScaler().fit(Ff)
     best = None
     for a in (0.01, 0.1, 1, 10, 100, 1000):
@@ -123,14 +126,28 @@ def fit_ridge(Ff, yf, Fv, yv):
 
 
 def lgb_params(seed, **kw):
-    return dict(n_estimators=2000, learning_rate=0.03, num_leaves=31, min_child_samples=50, subsample=0.8,
-                subsample_freq=1, colsample_bytree=0.8, random_state=seed, verbose=-1, n_jobs=2, **kw)
+    return dict(
+        n_estimators=2000,
+        learning_rate=0.03,
+        num_leaves=31,
+        min_child_samples=50,
+        subsample=0.8,
+        subsample_freq=1,
+        colsample_bytree=0.8,
+        random_state=seed,
+        verbose=-1,
+        n_jobs=2,
+        **kw,
+    )
 
 
 def fit_lgbm(Ff, yf, Fv, yv, seed):
     import lightgbm as lgb
+
     cb = [lgb.early_stopping(50, verbose=False)]
-    point = lgb.LGBMRegressor(**lgb_params(seed, objective="l2")).fit(Ff, yf, eval_set=[(Fv, yv)], callbacks=cb)
+    point = lgb.LGBMRegressor(**lgb_params(seed, objective="l2")).fit(
+        Ff, yf, eval_set=[(Fv, yv)], callbacks=cb
+    )
     # With LightGBM's quantile objective the upper-quantile models
     # (q >= 0.75) stay a constant 125 for every input, because boosting starts from the q-quantile of the
     # labels, which is the cap (about 30% of labels tie at 125), and never moves. Native quantiles are
@@ -138,14 +155,32 @@ def fit_lgbm(Ff, yf, Fv, yv, seed):
     # same settings where they translate: learning rate 0.03, 31 leaves, min 50 samples per leaf,
     # fixed 500 iterations (no early stopping). Chosen on validation engines only.
     from sklearn.ensemble import HistGradientBoostingRegressor as HGB
-    qm = {q: HGB(loss="quantile", quantile=q, learning_rate=0.03, max_iter=500, max_leaf_nodes=31,
-                 min_samples_leaf=50, early_stopping=False, random_state=seed).fit(Ff, yf) for q in QUANTS}
-    info = {"trees_point": int(point.best_iteration_), "quantile_impl": "sklearn HistGradientBoosting, 500 iter"}
+
+    qm = {
+        q: HGB(
+            loss="quantile",
+            quantile=q,
+            learning_rate=0.03,
+            max_iter=500,
+            max_leaf_nodes=31,
+            min_samples_leaf=50,
+            early_stopping=False,
+            random_state=seed,
+        ).fit(Ff, yf)
+        for q in QUANTS
+    }
+    info = {
+        "trees_point": int(point.best_iteration_),
+        "quantile_impl": "sklearn HistGradientBoosting, 500 iter",
+    }
 
     def quantiles(F):
         Q = np.stack([qm[q].predict(F) for q in QUANTS], 1)
-        info.setdefault("crossing_rate", []).append(float(np.mean(np.any(np.diff(Q, axis=1) < 0, axis=1))))
+        info.setdefault("crossing_rate", []).append(
+            float(np.mean(np.any(np.diff(Q, axis=1) < 0, axis=1)))
+        )
         return np.sort(Q, 1)  # repair crossing (rate logged)
+
     return point.predict, quantiles, info
 
 
@@ -178,8 +213,15 @@ def main(fd, seed):
     Ff, Fv, Fc, Fte = map(handcrafted, (Xf, Xv, Xc, Xte))
 
     out = {"y": yte, "y_raw": yte_raw, "unit": ute}
-    meta = {"subset": fd, "seed": seed, "n_fit": len(fit_u), "n_val": len(val_u), "n_cal": len(cal_u),
-            "cal_units": cal_u.tolist(), "levels": LEVELS}
+    meta = {
+        "subset": fd,
+        "seed": seed,
+        "n_fit": len(fit_u),
+        "n_val": len(val_u),
+        "n_cal": len(cal_u),
+        "cal_units": cal_u.tolist(),
+        "levels": LEVELS,
+    }
 
     def store(name, pt_te, pt_cal, native):  # native: dict level -> (lo, hi) on test
         out[f"{name}_point"] = pt_te
@@ -194,7 +236,7 @@ def main(fd, seed):
     p_te = rp(Fte)
     native = {}
     for L in LEVELS:
-        z = norm.ppf(0.5 + L / 2)                 # e.g. 1.645 for L = 0.90
+        z = norm.ppf(0.5 + L / 2)  # e.g. 1.645 for L = 0.90
         native[L] = (p_te - z * rinfo["sigma"], p_te + z * rinfo["sigma"])
     store("ridge", p_te, rp(Fc), native)
     meta["ridge"] = rinfo
@@ -206,7 +248,9 @@ def main(fd, seed):
     p_te = gp(Fte)
     native = {}
     for L in LEVELS:
-        q_low, q_high = round((1 - L) / 2, 3), round((1 + L) / 2, 3)   # e.g. 0.05 and 0.95 for L = 0.90
+        q_low, q_high = round((1 - L) / 2, 3), round(
+            (1 + L) / 2, 3
+        )  # e.g. 0.05 and 0.95 for L = 0.90
         native[L] = (Q[:, column[q_low]], Q[:, column[q_high]])
     store("gbm", p_te, gp(Fc), native)
     meta["gbm"] = ginfo
@@ -225,23 +269,35 @@ def main(fd, seed):
     meta["lstm"] = linfo
 
     # validation-set point error (for reporting model fit; never used for model selection)
-    meta["val_rmse"] = {"ridge": float(np.sqrt(np.mean((rp(Fv) - yv) ** 2))),
-                        "gbm": float(np.sqrt(np.mean((gp(Fv) - yv) ** 2))),
-                        "lstm": float(np.sqrt(np.mean((predict_lstm(net, Xv)[0] - yv) ** 2)))}
+    meta["val_rmse"] = {
+        "ridge": float(np.sqrt(np.mean((rp(Fv) - yv) ** 2))),
+        "gbm": float(np.sqrt(np.mean((gp(Fv) - yv) ** 2))),
+        "lstm": float(np.sqrt(np.mean((predict_lstm(net, Xv)[0] - yv) ** 2))),
+    }
     vcov = {}
     pv_r = rp(Fv)
     Qv = gq(Fv)
     mv, vv = predict_lstm(net, Xv)
     for L in LEVELS:
-        z_ = norm.ppf(.5 + L / 2)
-        vcov[str(L)] = {"ridge": float(np.mean(np.abs(yv - pv_r) <= z_ * rinfo["sigma"])),
-                        "gbm": float(np.mean((yv >= Qv[:, column[round((1 - L) / 2, 3)]]) & (yv <= Qv[:, column[round((1 + L) / 2, 3)]]))),
-                        "lstm": float(np.mean(np.abs(yv - mv) <= z_ * np.sqrt(vv)))}
+        z_ = norm.ppf(0.5 + L / 2)
+        vcov[str(L)] = {
+            "ridge": float(np.mean(np.abs(yv - pv_r) <= z_ * rinfo["sigma"])),
+            "gbm": float(
+                np.mean(
+                    (yv >= Qv[:, column[round((1 - L) / 2, 3)]])
+                    & (yv <= Qv[:, column[round((1 + L) / 2, 3)]])
+                )
+            ),
+            "lstm": float(np.mean(np.abs(yv - mv) <= z_ * np.sqrt(vv))),
+        }
     meta["val_native_coverage_windows"] = vcov
     np.savez_compressed(OUT / f"{fd}_seed{seed}.npz", **out)
     meta["seconds"] = time.time() - t0
     (OUT / f"{fd}_seed{seed}.json").write_text(json.dumps(meta, indent=1, default=float))
-    print(f"[{fd} s{seed}] done {meta['seconds']:.0f}s val_rmse={meta['val_rmse']} lstm_ep={linfo['epochs']}", flush=True)
+    print(
+        f"[{fd} s{seed}] done {meta['seconds']:.0f}s val_rmse={meta['val_rmse']} lstm_ep={linfo['epochs']}",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

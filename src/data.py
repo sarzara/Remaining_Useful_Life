@@ -4,6 +4,7 @@ Rules followed everywhere:
   * all splits are by engine, never by window;
   * normalisation statistics come from the training and validation engines only.
 """
+
 from __future__ import annotations
 
 import numpy as np
@@ -73,8 +74,14 @@ def windows(df: pd.DataFrame, X: np.ndarray, last_only: bool = False):
         rr = df["rul"].values[idx]
         ends = [len(xu)] if last_only else range(WINDOW, len(xu) + 1)
         for e in ends:
-            xs.append(xu[e - WINDOW:e])
+            xs.append(xu[e - WINDOW : e])
             j = e - 1 - pad  # index into the original (unpadded) rows
-            yc.append(rc[j]); yr.append(rr[j]); us.append(u)
-    return (np.stack(xs).astype(np.float32), np.array(yc, np.float32),
-            np.array(yr, np.float32), np.array(us))
+            yc.append(rc[j])
+            yr.append(rr[j])
+            us.append(u)
+    return (
+        np.stack(xs).astype(np.float32),
+        np.array(yc, np.float32),
+        np.array(yr, np.float32),
+        np.array(us),
+    )

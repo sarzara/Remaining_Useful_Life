@@ -10,6 +10,7 @@ Saves results/raw_recal/{FD}_seed{s}.npz. No metric is computed here.
 
 Usage: python run_recal.py FD001 0
 """
+
 from __future__ import annotations
 
 import json
@@ -95,25 +96,40 @@ def main(fd, seed):
         raise RuntimeError(f"re-fit does not reproduce the main study: {check}")
 
     out = {"y": yte, "unit": ute}
-    meta = {"subset": fd, "seed": seed, "reproduction_max_abs_diff": check, "n_cal_engines": len(cal_u)}
+    meta = {
+        "subset": fd,
+        "seed": seed,
+        "reproduction_max_abs_diff": check,
+        "n_cal_engines": len(cal_u),
+    }
 
     # --- Gaussian models: Ridge (constant sigma) and LSTM (heteroscedastic)
     mu_lstm_c, var_lstm_c = RM.predict_lstm(net, Xc)
     mu_lstm_t, var_lstm_t = RM.predict_lstm(net, Xte)
-    gauss = {"ridge": (rp(Fc), np.full(len(yc), rinfo["sigma"]), pred["ridge"], np.full(len(yte), rinfo["sigma"])),
-             "lstm": (mu_lstm_c, np.sqrt(var_lstm_c), mu_lstm_t, np.sqrt(var_lstm_t))}
+    gauss = {
+        "ridge": (
+            rp(Fc),
+            np.full(len(yc), rinfo["sigma"]),
+            pred["ridge"],
+            np.full(len(yte), rinfo["sigma"]),
+        ),
+        "lstm": (mu_lstm_c, np.sqrt(var_lstm_c), mu_lstm_t, np.sqrt(var_lstm_t)),
+    }
     for m, (mc, sc, mt, st) in gauss.items():
         z = (yc - mc) / sc
         pit = norm.cdf(z)
-        s = float(np.sqrt(np.sum(w * z ** 2) / w.sum()))
+        s = float(np.sqrt(np.sum(w * z**2) / w.sum()))
         meta[f"{m}_varscale_s"] = s
         out[f"{m}_cal_pit"] = pit
         for L in LEVELS:
             tl, th = wquantile(pit, w, (1 - L) / 2), wquantile(pit, w, (1 + L) / 2)
             tl, th = np.clip([tl, th], 1e-6, 1 - 1e-6)
-            out[f"{m}_iso_lo_{L}"], out[f"{m}_iso_hi_{L}"] = mt + norm.ppf(tl) * st, mt + norm.ppf(th) * st
+            out[f"{m}_iso_lo_{L}"], out[f"{m}_iso_hi_{L}"] = (
+                mt + norm.ppf(tl) * st,
+                mt + norm.ppf(th) * st,
+            )
             out[f"{m}_iso_tau_{L}"] = np.array([tl, th])
-            zL = norm.ppf(.5 + L / 2)
+            zL = norm.ppf(0.5 + L / 2)
             out[f"{m}_vs_lo_{L}"], out[f"{m}_vs_hi_{L}"] = mt - zL * s * st, mt + zL * s * st
 
     # --- gradient boosting: quantile-based CDF
@@ -128,12 +144,15 @@ def main(fd, seed):
         if round((1 - L) / 2, 3) in QUANTS:
             nb = saved[f"gbm_native_lo_{L}"]
             meta.setdefault("gbm_native_reproduction", {})[str(L)] = float(
-                np.max(np.abs(gbm_quantile(Qt, (1 - L) / 2) - nb)))
+                np.max(np.abs(gbm_quantile(Qt, (1 - L) / 2) - nb))
+            )
 
     # calibration-set PIT summary (engine-weighted): fraction of PIT in the central 90% band
     for m in ("ridge", "gbm", "lstm"):
         p = out[f"{m}_cal_pit"]
-        meta[f"{m}_cal_native_cov90_engine_weighted"] = float(np.sum(w * ((p >= .05) & (p <= .95))) / w.sum())
+        meta[f"{m}_cal_native_cov90_engine_weighted"] = float(
+            np.sum(w * ((p >= 0.05) & (p <= 0.95))) / w.sum()
+        )
 
     np.savez_compressed(OUT / f"{fd}_seed{seed}.npz", **out)
     meta["seconds"] = time.time() - t0

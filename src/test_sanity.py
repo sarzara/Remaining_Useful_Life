@@ -3,6 +3,7 @@
 Run from the src folder:  python test_sanity.py
 (needs the C-MAPSS files in data_raw/)
 """
+
 import sys
 from pathlib import Path
 
@@ -34,6 +35,7 @@ def test_data_integrity():
 def test_split_has_no_overlap():
     """No engine is used in more than one role, and the sizes are as reported."""
     from run_main import split_engines
+
     for n_engines, expected in ((100, (60, 10, 30)), (249, (148, 26, 75))):
         fit, val, cal = split_engines(np.arange(1, n_engines + 1), seed=0)
         assert (len(fit), len(val), len(cal)) == expected
@@ -59,7 +61,7 @@ def test_too_few_engines_gives_infinite_interval():
 
 def test_engine_weighting():
     """An engine with many windows must not count more than one with few."""
-    units = np.array([0] * 98 + [1, 2])            # engine 0 has 98 windows
+    units = np.array([0] * 98 + [1, 2])  # engine 0 has 98 windows
     scores = np.array([0.0] * 98 + [5.0, 7.0])
     weights = C.unit_weights(units)
     assert np.isclose(weights[units == 0].sum(), 1.0)
@@ -72,7 +74,7 @@ def test_coverage_on_simulated_engines():
     rng = np.random.default_rng(0)
     covered = []
     for _ in range(300):
-        engine_effect = rng.normal(size=31)                       # 30 calibration engines + 1 test engine
+        engine_effect = rng.normal(size=31)  # 30 calibration engines + 1 test engine
         cal_units = np.repeat(np.arange(30), 20)
         cal_scores = np.abs(engine_effect[cal_units] + rng.normal(size=len(cal_units)))
         q = C.conformal_quantile(cal_scores, C.unit_weights(cal_units), 0.90)
@@ -85,17 +87,19 @@ def test_coverage_on_simulated_engines():
 def test_window_features():
     """A sensor that rises by 2 per cycle has slope 2; there are 4 features per sensor."""
     t = np.arange(WINDOW, dtype=np.float32)
-    window = np.stack([2 * t, np.ones(WINDOW, dtype=np.float32)], axis=1)[None]   # (1, 30, 2)
+    window = np.stack([2 * t, np.ones(WINDOW, dtype=np.float32)], axis=1)[None]  # (1, 30, 2)
     F = handcrafted(window)
     assert F.shape == (1, 8)
     last, mean, std, slope = F[0, 0:2], F[0, 2:4], F[0, 4:6], F[0, 6:8]
     assert np.allclose(last, [58.0, 1.0]) and np.allclose(mean, [29.0, 1.0])
     assert np.allclose(slope, [2.0, 0.0], atol=1e-4)
+    assert np.isclose(std[1], 0.0)  # a constant sensor has no spread
 
 
 def test_interval_score():
     """Width only when the truth is inside; width plus 2/alpha times the miss otherwise."""
     from analyze_main import interval_score
+
     assert interval_score(40.0, 80.0, 60.0, 0.1) == 40.0
     assert np.isclose(interval_score(40.0, 80.0, 35.0, 0.1), 40.0 + 20 * 5)
 

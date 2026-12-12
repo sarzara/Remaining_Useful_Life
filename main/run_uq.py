@@ -10,6 +10,7 @@ Saves results/raw_uq/{FD}_seed{s}.npz and .json. No metric is computed here.
 
 Usage: python run_uq.py FD001 0
 """
+
 from __future__ import annotations
 
 import json
@@ -50,9 +51,11 @@ def predict_mc(m, X, T, seed, bs=4096):
     for _ in range(T):
         a, b = [], []
         for i in range(0, len(X), bs):
-            mu, lv = m(torch.from_numpy(X[i:i + bs]))
-            a.append(mu.numpy() * SCALE); b.append(lv.exp().numpy() * SCALE ** 2)
-        mus.append(np.concatenate(a)); vs.append(np.concatenate(b))
+            mu, lv = m(torch.from_numpy(X[i : i + bs]))
+            a.append(mu.numpy() * SCALE)
+            b.append(lv.exp().numpy() * SCALE**2)
+        mus.append(np.concatenate(a))
+        vs.append(np.concatenate(b))
     m.eval()
     return np.stack(mus), np.stack(vs)
 
@@ -118,16 +121,23 @@ def main(fd, seed):
     single_c = (single_c[0], single_c[1], np.zeros_like(single_c[1]))
     single_t = (single_t[0], single_t[1], np.zeros_like(single_t[1]))
 
-    for name, (mc_, ac, ec), (mt, at, et) in (("ens", ens_c, ens_t), ("mcd", mc_c, mc_t), ("lstm", single_c, single_t)):
+    for name, (mc_, ac, ec), (mt, at, et) in (
+        ("ens", ens_c, ens_t),
+        ("mcd", mc_c, mc_t),
+        ("lstm", single_c, single_t),
+    ):
         sc, st = np.sqrt(ac + ec), np.sqrt(at + et)
         if name != "lstm":
             out[f"{name}_point"] = mt
             out[f"{name}_alea_var"], out[f"{name}_epi_var"] = at, et
             out[f"{name}_cal_point"] = mc_
         for L in LEVELS:
-            z = norm.ppf(.5 + L / 2)
+            z = norm.ppf(0.5 + L / 2)
             if name != "lstm":
-                out[f"{name}_native_lo_{L}"], out[f"{name}_native_hi_{L}"] = mt - z * st, mt + z * st
+                out[f"{name}_native_lo_{L}"], out[f"{name}_native_hi_{L}"] = (
+                    mt - z * st,
+                    mt + z * st,
+                )
                 out[f"{name}_cq_{L}"] = np.array(cq(np.abs(yc - mc_), w, L))
             qn = cq(np.abs(yc - mc_) / sc, w, L)
             out[f"{name}_adapt_lo_{L}"], out[f"{name}_adapt_hi_{L}"] = mt - qn * st, mt + qn * st
@@ -138,8 +148,11 @@ def main(fd, seed):
     np.savez_compressed(OUT / f"{fd}_seed{seed}.npz", **out)
     meta["seconds"] = time.time() - t0
     (OUT / f"{fd}_seed{seed}.json").write_text(json.dumps(meta, indent=1, default=float))
-    print(f"[{fd} s{seed}] uq done {meta['seconds']:.0f}s repro={check} "
-          f"epi_share ens={meta['ens_test_epistemic_share']:.3f} mcd={meta['mcd_test_epistemic_share']:.3f}", flush=True)
+    print(
+        f"[{fd} s{seed}] uq done {meta['seconds']:.0f}s repro={check} "
+        f"epi_share ens={meta['ens_test_epistemic_share']:.3f} mcd={meta['mcd_test_epistemic_share']:.3f}",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

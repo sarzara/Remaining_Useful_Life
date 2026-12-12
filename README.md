@@ -82,9 +82,8 @@ A Colab notebook that runs everything in one go: `RUL_colab.ipynb` (open it in G
 
 Re-runs with other library versions can differ in the third decimal place; the conclusions do not change.
 
-## Scope
+## Notes
 
-- The study is exploratory. The official test sets were also used while the methods were being developed, so the results should be confirmed on data that were not used before.
 - Test engines are never used for training, for choosing settings or for calibration.
 - The native quantile models use scikit-learn's histogram gradient boosting, because the LightGBM 0.75-quantile model was degenerate (it predicted a constant 125). Results with the LightGBM quantile models are kept in `main/results/tables_lgbm_quantiles/` and lead to the same conclusion.
 

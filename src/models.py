@@ -1,5 +1,6 @@
 """Shared model pieces: window features for the tabular models and the
 beta-NLL loss for the LSTM."""
+
 from __future__ import annotations
 
 import numpy as np
@@ -13,7 +14,7 @@ def handcrafted(windows: np.ndarray) -> np.ndarray:
     t = np.arange(n_steps, dtype=np.float32)
     t_centred = t - t.mean()
     # least-squares slope of x on t is sum(t_centred * x) / sum(t_centred ** 2)
-    slope_weights = t_centred / (t_centred ** 2).sum()
+    slope_weights = t_centred / (t_centred**2).sum()
     slope = np.einsum("t,ntf->nf", slope_weights, windows)
 
     last = windows[:, -1]
