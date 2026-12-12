@@ -5,13 +5,26 @@ Writes results/tables/uq_*.csv and results/figures/fig6_uq.*   Usage: python ana
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 import analyze_main as AM
-from inference import load_arrays, diff_ci, value_ci, resolved, LEVELS, HIGH, SUBSETS, CAP, BANDS
+from inference import diff_ci, load_arrays, resolved, value_ci
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from evaluation import (  # noqa: E402
+    BANDS,
+    HIGH,
+    LEVELS,
+    SUBSETS,
+    band_mask,
+    clip_to_range,
+    interval_bounds,
+    interval_score,
+)
 
 ROOT = Path(__file__).resolve().parent
 RAWU, TAB, FIG = (
@@ -41,32 +54,26 @@ def load_all(fd):
         assert np.array_equal(z["unit"], r["unit"]) and np.array_equal(z["y"], y)
         for m in ("ens", "mcd"):
             p = r[f"{m}_point"]
-            pc = np.clip(p, 0, CAP)
+            pc = clip_to_range(p)
             A.setdefault((m, "abs"), []).append(np.abs(pc - y))
             A.setdefault((m, "sq"), []).append((pc - y) ** 2)
             A.setdefault((m, "abs_raw"), []).append(np.abs(p - y))
         for m in ALL:
             for meth in METHS[m]:
                 for L in LEVELS:
-                    if m in ("ens", "mcd") and meth == "native":
-                        lo, hi = r[f"{m}_native_lo_{L}"], r[f"{m}_native_hi_{L}"]
-                    elif m in ("ens", "mcd") and meth == "conformal":
-                        q = float(r[f"{m}_cq_{L}"])
-                        lo, hi = r[f"{m}_point"] - q, r[f"{m}_point"] + q
-                    elif meth == "adapt":
+                    if meth == "adapt":
                         lo, hi = r[f"{m}_adapt_lo_{L}"], r[f"{m}_adapt_hi_{L}"]
-                    elif meth == "native":
-                        lo, hi = z[f"{m}_native_lo_{L}"], z[f"{m}_native_hi_{L}"]
                     else:
-                        q = float(z[f"{m}_cq_{L}"])
-                        lo, hi = z[f"{m}_point"] - q, z[f"{m}_point"] + q
-                    lc, hc = np.clip(lo, 0, CAP), np.clip(hi, 0, CAP)
+                        # ensemble and MC dropout are saved by run_uq.py, the rest by run_main.py
+                        source = r if m in ("ens", "mcd") else z
+                        lo, hi = interval_bounds(source, m, meth, L)
+                    lc, hc = clip_to_range(lo), clip_to_range(hi)
                     if m in ("ens", "mcd") or meth == "adapt":
                         A.setdefault((m, "cov", meth, L), []).append(
                             ((y >= lc) & (y <= hc)).astype(float)
                         )
                         A.setdefault((m, "w", meth, L), []).append(hc - lc)
-                    A.setdefault((m, "is", meth, L), []).append(AM.interval_score(lc, hc, y, 1 - L))
+                    A.setdefault((m, "is", meth, L), []).append(interval_score(lc, hc, y, 1 - L))
     A = {k: (np.stack(v) if isinstance(v, list) else v) for k, v in A.items()}
     return A, y
 
@@ -161,7 +168,7 @@ def run():
                         }
                     )
                 for lo_b, hi_b in BANDS:
-                    mask = (y > lo_b) & (y <= hi_b) if lo_b > 0 else (y <= hi_b)
+                    mask = band_mask(y, lo_b, hi_b)
                     bands.append(
                         {
                             "subset": fd,

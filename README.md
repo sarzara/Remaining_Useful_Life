@@ -50,10 +50,11 @@ main/                     Experiments and analysis
   extra_checks.py         Supporting analyses
   run_recal.py, analyze_recal.py   Additional analysis: isotonic recalibration, variance scaling
   run_uq.py, analyze_uq.py         Additional analysis: deep ensemble, MC dropout, CQR, normalised conformal
+  run_quantile_check.py, analyze_quantile_check.py   Sensitivity check: quantile models with the number of iterations chosen on validation engines
   results/tables/         All result tables (CSV)
   results/figures/        All figures (PNG, PDF)
   results/tables_lgbm_quantiles/   Results with the first (LightGBM) quantile models, for comparison
-src/                      Shared modules: data loading and windows, features, conformal methods; test_sanity.py
+src/                      Shared modules: data loading and windows, features, conformal methods, evaluation helpers; test_sanity.py
 RUL_colab.ipynb    Runs the whole study in Google Colab
 SHA256SUMS.txt            Checksums of the C-MAPSS files used
 ```
@@ -76,6 +77,8 @@ Requirements: Python 3.12 or newer (results were produced with 3.13), CPU only. 
    for fd in FD001 FD004; do for s in 0 1 2 3 4; do python run_recal.py $fd $s; python run_uq.py $fd $s; done; done
    python analyze_recal.py
    python analyze_uq.py
+   for fd in FD001 FD004; do for s in 0 1 2 3 4; do python run_quantile_check.py $fd $s; done; done
+   python analyze_quantile_check.py
    ```
 
 A Colab notebook that runs everything in one go: `RUL_colab.ipynb` (open it in Google Colab).
@@ -86,6 +89,7 @@ Re-runs with other library versions can differ in the third decimal place; the c
 
 - Test engines are never used for training, for choosing settings or for calibration.
 - The native quantile models use scikit-learn's histogram gradient boosting, because the LightGBM 0.75-quantile model was degenerate (it predicted a constant 125). Results with the LightGBM quantile models are kept in `main/results/tables_lgbm_quantiles/` and lead to the same conclusion.
+- The native quantile models are trained for a fixed 500 iterations. When the number of iterations is instead chosen on the validation engines (`run_quantile_check.py`), the calibration error of the native gradient-boosting intervals falls from 0.119 to 0.088 (FD001) and from 0.067 to 0.054 (FD004). The intervals still under-cover at 80% and 90% and gradient boosting remains the least calibrated model, but on FD001 its difference in calibration error to Ridge and to the LSTM is then no longer statistically resolved (`main/results/tables/quantile_check*.csv`).
 
 ## Data
 

@@ -1,9 +1,9 @@
-"""Main analysis. One call = one (subset, seed).
+"""Main experiment. One call = one (subset, seed).
 
-Saves, for the official test set (last window per engine):
-  point predictions, native interval bounds at every nominal level, and the
-  split-conformal half-width q_L for every level, for Ridge, gradient boosting and LSTM.
-No metric is computed here.
+Trains Ridge, gradient boosting and an LSTM, and saves for the official test set
+(last window per engine): the point predictions, the native interval bounds at
+every nominal level, and the split-conformal half-width for every level.
+No metric is computed here; see analyze_main.py.
 
 Usage: python run_main.py FD001 0
 """
@@ -13,37 +13,107 @@ from __future__ import annotations
 import json
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
+import lightgbm as lgb
 import numpy as np
 import torch
 import torch.nn as nn
 from scipy.stats import norm
+from sklearn.ensemble import HistGradientBoostingRegressor
+from sklearn.linear_model import Ridge
+from sklearn.preprocessing import StandardScaler
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from data import load, regime_stats, normalise, windows, RUL_CAP  # noqa: E402
-from models import handcrafted, beta_nll  # noqa: E402
-import conformal as C  # noqa: E402
+import conformal  # noqa: E402
+from data import RUL_CAP, load, normalise, regime_stats, windows  # noqa: E402
+from evaluation import LEVELS  # noqa: E402
+from models import beta_nll, handcrafted  # noqa: E402
 
 torch.set_num_threads(2)
-LEVELS = [0.50, 0.60, 0.70, 0.80, 0.90, 0.95]
+# quantile levels needed for the six central intervals (0.25/0.75 for 50%, ..., 0.025/0.975 for 95%)
 QUANTS = [0.025, 0.05, 0.10, 0.15, 0.20, 0.25, 0.75, 0.80, 0.85, 0.90, 0.95, 0.975]
 OUT = Path(__file__).resolve().parent / "results" / "raw"
-SCALE = float(RUL_CAP)
+SCALE = float(RUL_CAP)  # the LSTM is trained on RUL / 125
 
 
-# ---------------------------------------------------------------- splits
+# ---------------------------------------------------------------- data
 def split_engines(units, seed):
     """Shuffle the engines and split them: 70% for model development (of which
     15% validation, the rest fitting) and 30% for calibration."""
     rng = np.random.default_rng(seed)
-    u = rng.permutation(np.unique(units))
-    n_tr = int(round(0.70 * len(u)))
-    train, cal = u[:n_tr], u[n_tr:]
-    n_val = max(3, int(round(0.15 * len(train))))
-    val, fit = train[:n_val], train[n_val:]
-    assert not (set(fit) & set(val)) and not (set(train) & set(cal))
+    engines = rng.permutation(np.unique(units))
+    n_develop = int(round(0.70 * len(engines)))
+    develop, cal = engines[:n_develop], engines[n_develop:]
+    n_val = max(3, int(round(0.15 * len(develop))))
+    val, fit = develop[:n_val], develop[n_val:]
+    assert not (set(fit) & set(val)) and not (set(develop) & set(cal))
     return fit, val, cal
+
+
+@dataclass
+class Data:
+    """Windows (X), window features (F) and capped RUL targets (y) of one run."""
+
+    fit_engines: np.ndarray
+    val_engines: np.ndarray
+    cal_engines: np.ndarray
+    X_fit: np.ndarray
+    y_fit: np.ndarray
+    X_val: np.ndarray
+    y_val: np.ndarray
+    X_cal: np.ndarray
+    y_cal: np.ndarray
+    engine_of_cal_window: np.ndarray
+    X_test: np.ndarray
+    y_test: np.ndarray
+    y_test_uncapped: np.ndarray
+    test_engines: np.ndarray
+    F_fit: np.ndarray
+    F_val: np.ndarray
+    F_cal: np.ndarray
+    F_test: np.ndarray
+
+
+def prepare_data(fd, seed):
+    """Load one subset, split the training engines and build windows and features."""
+    train, test = load(fd, "train"), load(fd, "test")
+    fit_engines, val_engines, cal_engines = split_engines(train.unit.values, seed)
+    # normalisation statistics from the fitting and validation engines only
+    stats = regime_stats(train[train.unit.isin(np.r_[fit_engines, val_engines])])
+    sensors_train = normalise(train, stats)
+    sensors_test = normalise(test, stats)
+
+    def windows_of(engines):
+        rows = train.unit.isin(engines).values
+        return windows(train[rows].reset_index(drop=True), sensors_train[rows])
+
+    X_fit, y_fit, _, _ = windows_of(fit_engines)
+    X_val, y_val, _, _ = windows_of(val_engines)
+    X_cal, y_cal, _, engine_of_cal_window = windows_of(cal_engines)
+    X_test, y_test, y_test_uncapped, test_engines = windows(test, sensors_test, last_only=True)
+    F_fit, F_val, F_cal, F_test = map(handcrafted, (X_fit, X_val, X_cal, X_test))
+    return Data(
+        fit_engines,
+        val_engines,
+        cal_engines,
+        X_fit,
+        y_fit,
+        X_val,
+        y_val,
+        X_cal,
+        y_cal,
+        engine_of_cal_window,
+        X_test,
+        y_test,
+        y_test_uncapped,
+        test_engines,
+        F_fit,
+        F_val,
+        F_cal,
+        F_test,
+    )
 
 
 # ---------------------------------------------------------------- LSTM
@@ -60,73 +130,90 @@ class LSTMNet(nn.Module):
     def forward(self, x):
         h, _ = self.lstm(x)
         z = self.head(h[:, -1])
+        # the log-variance is limited to [-10, 6] for numerical stability
         return self.mu(z).squeeze(-1), self.logvar(z).squeeze(-1).clamp(-10, 6)
 
 
-def train_lstm(Xf, yf, Xv, yv, seed, max_epochs=60, patience=8, bs=256):
+def train_lstm(X_fit, y_fit, X_val, y_val, seed, max_epochs=60, patience=8, batch_size=256):
     """Train with the beta-NLL loss; keep the weights of the best validation epoch."""
     torch.manual_seed(seed)
     np.random.seed(seed)
-    m = LSTMNet(Xf.shape[-1])
-    opt = torch.optim.Adam(m.parameters(), lr=1e-3, weight_decay=1e-4)
-    Xf_t, yf_t = torch.from_numpy(Xf), torch.from_numpy(yf / SCALE)
-    g = torch.Generator().manual_seed(seed)
-    best, state, bad, ep = np.inf, None, 0, 0
-    for ep in range(max_epochs):
-        m.train()
-        perm = torch.randperm(len(Xf_t), generator=g)
-        for i in range(0, len(perm), bs):
-            b = perm[i : i + bs]
-            mu, lv = m(Xf_t[b])
-            loss = beta_nll(mu, lv, yf_t[b], 0.5)
-            opt.zero_grad()
+    net = LSTMNet(X_fit.shape[-1])
+    optimiser = torch.optim.Adam(net.parameters(), lr=1e-3, weight_decay=1e-4)
+    X_tensor, y_tensor = torch.from_numpy(X_fit), torch.from_numpy(y_fit / SCALE)
+    shuffle_rng = torch.Generator().manual_seed(seed)
+    best_nll, best_state, epochs_without_gain, epoch = np.inf, None, 0, 0
+    for epoch in range(max_epochs):
+        net.train()
+        order = torch.randperm(len(X_tensor), generator=shuffle_rng)
+        for start in range(0, len(order), batch_size):
+            batch = order[start : start + batch_size]
+            mu, logvar = net(X_tensor[batch])
+            loss = beta_nll(mu, logvar, y_tensor[batch], 0.5)
+            optimiser.zero_grad()
             loss.backward()
-            opt.step()
+            optimiser.step()
         # early stopping on the Gaussian NLL of the validation engines
-        mu, var = predict_lstm(m, Xv)
-        nll = float(np.mean(0.5 * np.log(2 * np.pi * var) + 0.5 * (yv - mu) ** 2 / var))
-        if nll < best - 1e-4:
-            best, bad = nll, 0
-            state = {k: v.clone() for k, v in m.state_dict().items()}
+        mu, var = predict_lstm(net, X_val)
+        nll = float(np.mean(0.5 * np.log(2 * np.pi * var) + 0.5 * (y_val - mu) ** 2 / var))
+        if nll < best_nll - 1e-4:
+            best_nll, epochs_without_gain = nll, 0
+            best_state = {k: v.clone() for k, v in net.state_dict().items()}
         else:
-            bad += 1
-            if bad >= patience:
+            epochs_without_gain += 1
+            if epochs_without_gain >= patience:
                 break
-    m.load_state_dict(state)
-    return m, {"val_nll": best, "epochs": ep + 1}
+    net.load_state_dict(best_state)
+    return net, {"val_nll": best_nll, "epochs": epoch + 1}
 
 
 @torch.no_grad()
-def predict_lstm(m, X, bs=4096):
-    m.eval()
-    mus, vs = [], []
-    for i in range(0, len(X), bs):
-        mu, lv = m(torch.from_numpy(X[i : i + bs]))
-        mus.append(mu.numpy() * SCALE)  # back to cycles
-        vs.append(lv.exp().numpy() * SCALE**2)
-    return np.concatenate(mus), np.concatenate(vs)
+def predict_lstm(net, X, batch_size=4096):
+    """Predicted mean and variance in cycles."""
+    net.eval()
+    means, variances = [], []
+    for start in range(0, len(X), batch_size):
+        mu, logvar = net(torch.from_numpy(X[start : start + batch_size]))
+        means.append(mu.numpy() * SCALE)  # back to cycles
+        variances.append(logvar.exp().numpy() * SCALE**2)
+    return np.concatenate(means), np.concatenate(variances)
 
 
-# ---------------------------------------------------------------- Ridge / LightGBM
-def fit_ridge(Ff, yf, Fv, yv):
+# ---------------------------------------------------------------- Ridge
+def fit_ridge(F_fit, y_fit, F_val, y_val):
     """Ridge on standardised features. The penalty is chosen by validation MSE;
-    sigma, used for the native Gaussian interval, is the validation RMSE."""
-    from sklearn.linear_model import Ridge
-    from sklearn.preprocessing import StandardScaler
-
-    sc = StandardScaler().fit(Ff)
+    sigma, used for the native Gaussian interval, is the validation RMSE.
+    Returns the prediction function and the chosen settings."""
+    scaler = StandardScaler().fit(F_fit)
     best = None
-    for a in (0.01, 0.1, 1, 10, 100, 1000):
-        r = Ridge(alpha=a).fit(sc.transform(Ff), yf)
-        mse = float(np.mean((r.predict(sc.transform(Fv)) - yv) ** 2))
+    for alpha in (0.01, 0.1, 1, 10, 100, 1000):
+        model = Ridge(alpha=alpha).fit(scaler.transform(F_fit), y_fit)
+        mse = float(np.mean((model.predict(scaler.transform(F_val)) - y_val) ** 2))
         if best is None or mse < best[0]:
-            best = (mse, a, r)
-    mse, a, r = best
-    return (lambda F: r.predict(sc.transform(F))), {"alpha": a, "sigma": float(np.sqrt(mse))}
+            best = (mse, alpha, model)
+    mse, alpha, model = best
+
+    def predict(F):
+        return model.predict(scaler.transform(F))
+
+    return predict, {"alpha": alpha, "sigma": float(np.sqrt(mse))}
 
 
-def lgb_params(seed, **kw):
-    return dict(
+# ---------------------------------------------------------------- gradient boosting
+def fit_gbm(F_fit, y_fit, F_val, y_val, seed):
+    """Point model (LightGBM, squared error, early stopping on the validation
+    engines) and one quantile model per level in QUANTS.
+
+    The quantile models use scikit-learn's histogram gradient boosting. With
+    LightGBM's quantile objective the models for q >= 0.75 stay at a constant
+    125 for every input: boosting starts from the q-quantile of the labels,
+    which is the cap (about 30% of the labels are 125), and early stopping ends
+    the training before the model moves away. The settings follow the point
+    model where they translate (learning rate 0.03, 31 leaves, at least 50
+    samples per leaf), with a fixed 500 iterations.
+    """
+    point_model = lgb.LGBMRegressor(
+        objective="l2",
         n_estimators=2000,
         learning_rate=0.03,
         num_leaves=31,
@@ -137,27 +224,14 @@ def lgb_params(seed, **kw):
         random_state=seed,
         verbose=-1,
         n_jobs=2,
-        **kw,
+    ).fit(
+        F_fit,
+        y_fit,
+        eval_set=[(F_val, y_val)],
+        callbacks=[lgb.early_stopping(50, verbose=False)],
     )
-
-
-def fit_lgbm(Ff, yf, Fv, yv, seed):
-    import lightgbm as lgb
-
-    cb = [lgb.early_stopping(50, verbose=False)]
-    point = lgb.LGBMRegressor(**lgb_params(seed, objective="l2")).fit(
-        Ff, yf, eval_set=[(Fv, yv)], callbacks=cb
-    )
-    # With LightGBM's quantile objective the upper-quantile models
-    # (q >= 0.75) stay a constant 125 for every input, because boosting starts from the q-quantile of the
-    # labels, which is the cap (about 30% of labels tie at 125), and never moves. Native quantiles are
-    # therefore fitted with scikit-learn's histogram gradient boosting (same algorithm family), with the
-    # same settings where they translate: learning rate 0.03, 31 leaves, min 50 samples per leaf,
-    # fixed 500 iterations (no early stopping). Chosen on validation engines only.
-    from sklearn.ensemble import HistGradientBoostingRegressor as HGB
-
-    qm = {
-        q: HGB(
+    quantile_models = {
+        q: HistGradientBoostingRegressor(
             loss="quantile",
             quantile=q,
             learning_rate=0.03,
@@ -166,136 +240,140 @@ def fit_lgbm(Ff, yf, Fv, yv, seed):
             min_samples_leaf=50,
             early_stopping=False,
             random_state=seed,
-        ).fit(Ff, yf)
+        ).fit(F_fit, y_fit)
         for q in QUANTS
     }
     info = {
-        "trees_point": int(point.best_iteration_),
+        "trees_point": int(point_model.best_iteration_),
         "quantile_impl": "sklearn HistGradientBoosting, 500 iter",
     }
-
-    def quantiles(F):
-        Q = np.stack([qm[q].predict(F) for q in QUANTS], 1)
-        info.setdefault("crossing_rate", []).append(
-            float(np.mean(np.any(np.diff(Q, axis=1) < 0, axis=1)))
-        )
-        return np.sort(Q, 1)  # repair crossing (rate logged)
-
-    return point.predict, quantiles, info
+    return point_model, quantile_models, info
 
 
-# ---------------------------------------------------------------- conformal
-def conformal_q(pred_cal, y_cal, units_cal, level):
+def predict_quantiles(quantile_models, F):
+    """Predicted quantiles, one column per level in QUANTS, sorted in every row
+    so that they cannot cross. Also returns the share of rows in which the
+    raw predictions did cross."""
+    Q = np.stack([quantile_models[q].predict(F) for q in QUANTS], 1)
+    crossing_rate = float(np.mean(np.any(np.diff(Q, axis=1) < 0, axis=1)))
+    return np.sort(Q, 1), crossing_rate
+
+
+def quantile_columns(level):
+    """Column indices in QUANTS of the lower and upper bound of a central
+    interval, e.g. the 0.05 and 0.95 quantiles for level 0.90."""
+    lower = QUANTS.index(round((1 - level) / 2, 3))
+    upper = QUANTS.index(round((1 + level) / 2, 3))
+    return lower, upper
+
+
+# ---------------------------------------------------------------- intervals
+def gaussian_intervals(mean, sd):
+    """Central Gaussian intervals mean +/- z * sd for every nominal level."""
+    intervals = {}
+    for level in LEVELS:
+        z = norm.ppf(0.5 + level / 2)  # e.g. 1.645 for level 0.90
+        intervals[level] = (mean - z * sd, mean + z * sd)
+    return intervals
+
+
+def conformal_q(pred_cal, y_cal, engine_of_cal_window, level):
     """Half-width of the split-conformal interval: the engine-weighted quantile of
     the absolute residuals on the calibration engines, with the finite-sample
     correction (infinite when there are too few engines for the level)."""
     residuals = np.abs(y_cal - pred_cal)
-    return C.conformal_quantile(residuals, C.unit_weights(units_cal), level)
+    weights = conformal.unit_weights(engine_of_cal_window)
+    return conformal.conformal_quantile(residuals, weights, level)
 
 
 # ---------------------------------------------------------------- main
 def main(fd, seed):
-    t0 = time.time()
+    start_time = time.time()
     OUT.mkdir(parents=True, exist_ok=True)
-    S, T = load(fd, "train"), load(fd, "test")
-    fit_u, val_u, cal_u = split_engines(S.unit.values, seed)
-    # normalisation statistics from the training and validation engines only
-    stats = regime_stats(S[S.unit.isin(np.r_[fit_u, val_u])])
-    Xs = normalise(S, stats)
-    Xt = normalise(T, stats)
+    d = prepare_data(fd, seed)
 
-    def sub(units):
-        m = S.unit.isin(units).values
-        return windows(S[m].reset_index(drop=True), Xs[m])
-
-    (Xf, yf, _, _), (Xv, yv, _, _), (Xc, yc, _, uc) = sub(fit_u), sub(val_u), sub(cal_u)
-    Xte, yte, yte_raw, ute = windows(T, Xt, last_only=True)
-    Ff, Fv, Fc, Fte = map(handcrafted, (Xf, Xv, Xc, Xte))
-
-    out = {"y": yte, "y_raw": yte_raw, "unit": ute}
+    out = {"y": d.y_test, "y_raw": d.y_test_uncapped, "unit": d.test_engines}
     meta = {
         "subset": fd,
         "seed": seed,
-        "n_fit": len(fit_u),
-        "n_val": len(val_u),
-        "n_cal": len(cal_u),
-        "cal_units": cal_u.tolist(),
+        "n_fit": len(d.fit_engines),
+        "n_val": len(d.val_engines),
+        "n_cal": len(d.cal_engines),
+        "cal_units": d.cal_engines.tolist(),
         "levels": LEVELS,
     }
 
-    def store(name, pt_te, pt_cal, native):  # native: dict level -> (lo, hi) on test
-        out[f"{name}_point"] = pt_te
-        for L in LEVELS:
-            lo, hi = native[L]
-            out[f"{name}_native_lo_{L}"], out[f"{name}_native_hi_{L}"] = lo, hi
-            out[f"{name}_cq_{L}"] = np.array(conformal_q(pt_cal, yc, uc, L))
-        out[f"{name}_cal_point"] = pt_cal
+    def store(model, point_test, point_cal, native):
+        """Save the point prediction, the native bounds (dict level -> (lo, hi))
+        and the conformal half-width of one model."""
+        out[f"{model}_point"] = point_test
+        for level in LEVELS:
+            lo, hi = native[level]
+            out[f"{model}_native_lo_{level}"], out[f"{model}_native_hi_{level}"] = lo, hi
+            out[f"{model}_cq_{level}"] = np.array(
+                conformal_q(point_cal, d.y_cal, d.engine_of_cal_window, level)
+            )
+        out[f"{model}_cal_point"] = point_cal
 
-    # Ridge
-    rp, rinfo = fit_ridge(Ff, yf, Fv, yv)
-    p_te = rp(Fte)
+    # Ridge: Gaussian interval with a constant sigma
+    ridge_predict, ridge_info = fit_ridge(d.F_fit, d.y_fit, d.F_val, d.y_val)
+    ridge_test = ridge_predict(d.F_test)
+    store(
+        "ridge",
+        ridge_test,
+        ridge_predict(d.F_cal),
+        gaussian_intervals(ridge_test, ridge_info["sigma"]),
+    )
+    meta["ridge"] = ridge_info
+
+    # gradient boosting: interval between two predicted quantiles
+    gbm_point, gbm_quantiles, gbm_info = fit_gbm(d.F_fit, d.y_fit, d.F_val, d.y_val, seed)
+    Q_test, crossing_test = predict_quantiles(gbm_quantiles, d.F_test)
     native = {}
-    for L in LEVELS:
-        z = norm.ppf(0.5 + L / 2)  # e.g. 1.645 for L = 0.90
-        native[L] = (p_te - z * rinfo["sigma"], p_te + z * rinfo["sigma"])
-    store("ridge", p_te, rp(Fc), native)
-    meta["ridge"] = rinfo
+    for level in LEVELS:
+        lower, upper = quantile_columns(level)
+        native[level] = (Q_test[:, lower], Q_test[:, upper])
+    store("gbm", gbm_point.predict(d.F_test), gbm_point.predict(d.F_cal), native)
+    meta["gbm"] = gbm_info
 
-    # LightGBM
-    gp, gq, ginfo = fit_lgbm(Ff, yf, Fv, yv, seed)
-    Q = gq(Fte)
-    column = {q: i for i, q in enumerate(QUANTS)}
-    p_te = gp(Fte)
-    native = {}
-    for L in LEVELS:
-        # lower and upper quantile level, e.g. 0.05 and 0.95 for L = 0.90
-        q_low = round((1 - L) / 2, 3)
-        q_high = round((1 + L) / 2, 3)
-        native[L] = (Q[:, column[q_low]], Q[:, column[q_high]])
-    store("gbm", p_te, gp(Fc), native)
-    meta["gbm"] = ginfo
+    # LSTM: Gaussian interval with a predicted variance
+    net, lstm_info = train_lstm(d.X_fit, d.y_fit, d.X_val, d.y_val, seed=1000 + seed)
+    lstm_test, lstm_var_test = predict_lstm(net, d.X_test)
+    lstm_cal, _ = predict_lstm(net, d.X_cal)
+    lstm_sd_test = np.sqrt(lstm_var_test)
+    store("lstm", lstm_test, lstm_cal, gaussian_intervals(lstm_test, lstm_sd_test))
+    out["lstm_sd"] = lstm_sd_test
+    meta["lstm"] = lstm_info
 
-    # LSTM
-    net, linfo = train_lstm(Xf, yf, Xv, yv, seed=1000 + seed)
-    mu_te, var_te = predict_lstm(net, Xte)
-    mu_c, _ = predict_lstm(net, Xc)
-    sd_te = np.sqrt(var_te)
-    native = {}
-    for L in LEVELS:
-        z = norm.ppf(0.5 + L / 2)
-        native[L] = (mu_te - z * sd_te, mu_te + z * sd_te)
-    store("lstm", mu_te, mu_c, native)
-    out["lstm_sd"] = sd_te
-    meta["lstm"] = linfo
-
-    # validation-set point error (for reporting model fit; never used for model selection)
+    # point error and native coverage on the validation windows (reported only;
+    # not used to choose anything)
+    ridge_val = ridge_predict(d.F_val)
+    gbm_val = gbm_point.predict(d.F_val)
+    Q_val, crossing_val = predict_quantiles(gbm_quantiles, d.F_val)
+    lstm_val, lstm_var_val = predict_lstm(net, d.X_val)
+    gbm_info["crossing_rate"] = [crossing_test, crossing_val]
     meta["val_rmse"] = {
-        "ridge": float(np.sqrt(np.mean((rp(Fv) - yv) ** 2))),
-        "gbm": float(np.sqrt(np.mean((gp(Fv) - yv) ** 2))),
-        "lstm": float(np.sqrt(np.mean((predict_lstm(net, Xv)[0] - yv) ** 2))),
+        "ridge": float(np.sqrt(np.mean((ridge_val - d.y_val) ** 2))),
+        "gbm": float(np.sqrt(np.mean((gbm_val - d.y_val) ** 2))),
+        "lstm": float(np.sqrt(np.mean((lstm_val - d.y_val) ** 2))),
     }
-    vcov = {}
-    pv_r = rp(Fv)
-    Qv = gq(Fv)
-    mv, vv = predict_lstm(net, Xv)
-    for L in LEVELS:
-        z_ = norm.ppf(0.5 + L / 2)
-        vcov[str(L)] = {
-            "ridge": float(np.mean(np.abs(yv - pv_r) <= z_ * rinfo["sigma"])),
-            "gbm": float(
-                np.mean(
-                    (yv >= Qv[:, column[round((1 - L) / 2, 3)]])
-                    & (yv <= Qv[:, column[round((1 + L) / 2, 3)]])
-                )
-            ),
-            "lstm": float(np.mean(np.abs(yv - mv) <= z_ * np.sqrt(vv))),
+    val_coverage = {}
+    for level in LEVELS:
+        z = norm.ppf(0.5 + level / 2)
+        lower, upper = quantile_columns(level)
+        val_coverage[str(level)] = {
+            "ridge": float(np.mean(np.abs(d.y_val - ridge_val) <= z * ridge_info["sigma"])),
+            "gbm": float(np.mean((d.y_val >= Q_val[:, lower]) & (d.y_val <= Q_val[:, upper]))),
+            "lstm": float(np.mean(np.abs(d.y_val - lstm_val) <= z * np.sqrt(lstm_var_val))),
         }
-    meta["val_native_coverage_windows"] = vcov
+    meta["val_native_coverage_windows"] = val_coverage
+
     np.savez_compressed(OUT / f"{fd}_seed{seed}.npz", **out)
-    meta["seconds"] = time.time() - t0
+    meta["seconds"] = time.time() - start_time
     (OUT / f"{fd}_seed{seed}.json").write_text(json.dumps(meta, indent=1, default=float))
     print(
-        f"[{fd} s{seed}] done {meta['seconds']:.0f}s val_rmse={meta['val_rmse']} lstm_ep={linfo['epochs']}",
+        f"[{fd} s{seed}] done {meta['seconds']:.0f}s val_rmse={meta['val_rmse']} "
+        f"lstm_ep={lstm_info['epochs']}",
         flush=True,
     )
 

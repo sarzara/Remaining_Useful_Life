@@ -1,120 +1,148 @@
-"""Post-review supporting analyses (descriptive): MAE and native width by true-RUL band,
-paired native near-failure coverage CI, calibration-engine coverage of conformal q,
-and chosen hyperparameters per run. Writes results/tables/extra_*.csv"""
+"""Supporting descriptive checks. Writes results/tables/extra_*.csv.
 
-import json, sys
+  * point error and native 90% width by band of true RUL;
+  * coverage of the conformal half-width on the calibration engines;
+  * settings selected in each run;
+  * paired differences in native 90% coverage within each band.
+
+Usage: python extra_checks.py
+"""
+
+from __future__ import annotations
+
+import json
+import sys
 from pathlib import Path
-import numpy as np, pandas as pd
 
-sys.argv = ["x"]
-from run_main import split_engines, LEVELS
+import numpy as np
+import pandas as pd
+
+import run_main as RM
+from inference import diff_ci, load_arrays
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from data import load, regime_stats, normalise, windows
-import conformal as C
-from inference import load_arrays, diff_ci
+import conformal as C  # noqa: E402
+from evaluation import (  # noqa: E402
+    BANDS,
+    LEVELS,
+    MODELS,
+    SUBSETS,
+    band_mask,
+    clip_to_range,
+    interval_bounds,
+)
 
-R = Path(__file__).resolve().parent / "results"
-T = R / "tables"
-BANDS = [(0, 40), (40, 80), (80, 125)]
-rows, cal_rows, hp = [], [], []
-for fd in ("FD001", "FD004"):
-    for f in sorted((R / "raw").glob(f"{fd}_seed*.npz")):
-        seed = int(f.stem.split("seed")[1])
-        z = dict(np.load(f))
-        y = z["y"]
-        meta = json.loads(f.with_suffix(".json").read_text())
-        hp.append(
-            {
-                "subset": fd,
-                "seed": seed,
-                "ridge_alpha": meta["ridge"]["alpha"],
-                "ridge_sigma": meta["ridge"]["sigma"],
-                "gbm_point_trees": meta["gbm"]["trees_point"],
-                "lstm_epochs": meta["lstm"]["epochs"],
-                "ridge_frac_pred_above_125": float(np.mean(z["ridge_point"] > 125)),
-            }
-        )
-        for m in ("ridge", "gbm", "lstm"):
-            p = np.clip(z[f"{m}_point"], 0, 125)
-            for a, b in BANDS:
-                s = (y > a) & (y <= b) if a > 0 else (y <= b)
-                w = np.clip(z[f"{m}_native_hi_0.9"], 0, 125) - np.clip(
-                    z[f"{m}_native_lo_0.9"], 0, 125
+RESULTS = Path(__file__).resolve().parent / "results"
+TAB = RESULTS / "tables"
+
+
+def per_run_tables():
+    """Band table, calibration-coverage table and settings table, one row per run."""
+    band_rows, cal_rows, setting_rows = [], [], []
+    for fd in SUBSETS:
+        for f in sorted((RESULTS / "raw").glob(f"{fd}_seed*.npz")):
+            seed = int(f.stem.split("seed")[1])
+            run = dict(np.load(f))
+            y = run["y"]
+            meta = json.loads(f.with_suffix(".json").read_text())
+            setting_rows.append(
+                {
+                    "subset": fd,
+                    "seed": seed,
+                    "ridge_alpha": meta["ridge"]["alpha"],
+                    "ridge_sigma": meta["ridge"]["sigma"],
+                    "gbm_point_trees": meta["gbm"]["trees_point"],
+                    "lstm_epochs": meta["lstm"]["epochs"],
+                    "ridge_frac_pred_above_125": float(np.mean(run["ridge_point"] > 125)),
+                }
+            )
+            for model in MODELS:
+                point = clip_to_range(run[f"{model}_point"])
+                lo, hi = interval_bounds(run, model, "native", 0.9)
+                width = clip_to_range(hi) - clip_to_range(lo)
+                for low, high in BANDS:
+                    in_band = band_mask(y, low, high)
+                    band_rows.append(
+                        {
+                            "subset": fd,
+                            "seed": seed,
+                            "model": model,
+                            "band": f"{low}-{high}",
+                            "MAE": float(np.mean(np.abs(point - y)[in_band])),
+                            "native_width_90": float(width[in_band].mean()),
+                        }
+                    )
+            # coverage of the conformal half-width on the calibration engines themselves
+            data = RM.prepare_data(fd, seed)
+            weights = C.unit_weights(data.engine_of_cal_window)
+            weights = weights / weights.sum()
+            for model in MODELS:
+                point_cal = run[f"{model}_cal_point"]
+                assert len(point_cal) == len(data.y_cal)
+                for level in LEVELS:
+                    half_width = float(run[f"{model}_cq_{level}"])
+                    covered = np.abs(data.y_cal - point_cal) <= half_width
+                    cal_rows.append(
+                        {
+                            "subset": fd,
+                            "seed": seed,
+                            "model": model,
+                            "level": level,
+                            "cal_engine_weighted_coverage": float(weights @ covered),
+                            "target": min(1.0, level * (1 + 1 / len(data.cal_engines))),
+                        }
+                    )
+    return pd.DataFrame(band_rows), pd.DataFrame(cal_rows), pd.DataFrame(setting_rows)
+
+
+def native_band_differences():
+    """Paired differences in native 90% coverage between models, within each band."""
+    rows = []
+    for fd in SUBSETS:
+        A, y = load_arrays(fd)
+        n_seeds, n_engines = A[("ridge", "abs")].shape
+        for low, high in BANDS:
+            in_band = band_mask(y, low, high)
+            for a, b in (("gbm", "ridge"), ("gbm", "lstm"), ("lstm", "ridge")):
+                diff, lo95, hi95 = diff_ci(
+                    A, n_seeds, n_engines, a, b, "PICP", "native", 0.90, mask=in_band
                 )
                 rows.append(
                     {
                         "subset": fd,
-                        "seed": seed,
-                        "model": m,
-                        "band": f"{a}-{b}",
-                        "MAE": float(np.mean(np.abs(p - y)[s])),
-                        "native_width_90": float(w[s].mean()),
+                        "band": f"{low}-{high}",
+                        "A": a,
+                        "B": b,
+                        "diff": diff,
+                        "lo95": lo95,
+                        "hi95": hi95,
                     }
                 )
-        # calibration-engine coverage of the conformal half-width (reconstruct calibration labels deterministically)
-        S = load(fd, "train")
-        fit_u, val_u, cal_u = split_engines(S.unit.values, seed)
-        st = regime_stats(S[S.unit.isin(np.r_[fit_u, val_u])])
-        Xs = normalise(S, st)
-        msk = S.unit.isin(cal_u).values
-        _, yc, _, uc = windows(S[msk].reset_index(drop=True), Xs[msk])
-        wts = C.unit_weights(uc)
-        wts = wts / wts.sum()
-        for m in ("ridge", "gbm", "lstm"):
-            pc = z[f"{m}_cal_point"]
-            assert len(pc) == len(yc)
-            for L in LEVELS:
-                q = float(z[f"{m}_cq_{L}"])
-                cal_rows.append(
-                    {
-                        "subset": fd,
-                        "seed": seed,
-                        "model": m,
-                        "level": L,
-                        "cal_engine_weighted_coverage": float(wts @ (np.abs(yc - pc) <= q)),
-                        "target": min(1.0, L * (1 + 1 / len(cal_u))),
-                    }
-                )
-B = (
-    pd.DataFrame(rows)
-    .groupby(["subset", "model", "band"])[["MAE", "native_width_90"]]
-    .mean()
-    .reset_index()
-)
-B.to_csv(T / "extra_by_band.csv", index=False)
-CC = (
-    pd.DataFrame(cal_rows)
-    .groupby(["subset", "model", "level"])[["cal_engine_weighted_coverage", "target"]]
-    .mean()
-    .reset_index()
-)
-CC.to_csv(T / "extra_calibration_engine_coverage.csv", index=False)
-H = pd.DataFrame(hp)
-H.to_csv(T / "extra_hyperparameters.csv", index=False)
-# paired native near-failure coverage (90%) GBM vs Ridge and vs LSTM
-pr = []
-for fd in ("FD001", "FD004"):
-    A, y = load_arrays(fd)
-    n_s, n_e = A[("ridge", "abs")].shape
-    for lo, hi in BANDS:
-        mask = (y > lo) & (y <= hi) if lo > 0 else (y <= hi)
-        for a, b in (("gbm", "ridge"), ("gbm", "lstm"), ("lstm", "ridge")):
-            d = diff_ci(A, n_s, n_e, a, b, "PICP", "native", 0.90, mask=mask)
-            pr.append(
-                {
-                    "subset": fd,
-                    "band": f"{lo}-{hi}",
-                    "A": a,
-                    "B": b,
-                    "diff": d[0],
-                    "lo95": d[1],
-                    "hi95": d[2],
-                }
-            )
-pd.DataFrame(pr).to_csv(T / "extra_native_band_paired.csv", index=False)
-pd.set_option("display.width", 200)
-print(B.round(2).to_string(index=False))
-print(CC[CC.level.isin([0.8, 0.9, 0.95])].round(3).to_string(index=False))
-print(H.round(2).to_string(index=False))
-print(pd.DataFrame(pr).round(3).to_string(index=False))
+    return pd.DataFrame(rows)
+
+
+def main():
+    bands, cal, settings = per_run_tables()
+    by_band = (
+        bands.groupby(["subset", "model", "band"])[["MAE", "native_width_90"]].mean().reset_index()
+    )
+    by_band.to_csv(TAB / "extra_by_band.csv", index=False)
+    cal_coverage = (
+        cal.groupby(["subset", "model", "level"])[["cal_engine_weighted_coverage", "target"]]
+        .mean()
+        .reset_index()
+    )
+    cal_coverage.to_csv(TAB / "extra_calibration_engine_coverage.csv", index=False)
+    settings.to_csv(TAB / "extra_hyperparameters.csv", index=False)
+    paired = native_band_differences()
+    paired.to_csv(TAB / "extra_native_band_paired.csv", index=False)
+
+    pd.set_option("display.width", 200)
+    print(by_band.round(2).to_string(index=False))
+    print(cal_coverage[cal_coverage.level.isin([0.8, 0.9, 0.95])].round(3).to_string(index=False))
+    print(settings.round(2).to_string(index=False))
+    print(paired.round(3).to_string(index=False))
+
+
+if __name__ == "__main__":
+    main()

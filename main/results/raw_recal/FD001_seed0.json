@@ -7,7 +7,7 @@
   "lstm": 0.0
  },
  "n_cal_engines": 30,
- "ridge_varscale_s": 1.1183765063626834,
+ "ridge_varscale_s": 1.1183764471419049,
  "lstm_varscale_s": 1.5688788841309838,
  "gbm_native_reproduction": {
   "0.5": 2.500000002569891e-07,
@@ -20,5 +20,5 @@
  "ridge_cal_native_cov90_engine_weighted": 0.8544981504276551,
  "gbm_cal_native_cov90_engine_weighted": 0.7466056465779192,
  "lstm_cal_native_cov90_engine_weighted": 0.7282900843376413,
- "seconds": 57.08925819396973
+ "seconds": 52.946982622146606
 }

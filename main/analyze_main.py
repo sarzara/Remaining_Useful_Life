@@ -3,6 +3,7 @@ Writes results/tables/*.csv and results/figures/*.png|pdf.  Usage: python analyz
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import matplotlib
@@ -12,33 +13,26 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from evaluation import (  # noqa: E402
+    BANDS,
+    CAP,
+    HIGH,
+    LEVELS,
+    MODELS,
+    SUBSETS,
+    band_mask,
+    clip_to_range,
+    interval_bounds,
+    interval_score,
+    nasa_score,
+)
+
 ROOT = Path(__file__).resolve().parent
 RAW, TAB, FIG = ROOT / "results" / "raw", ROOT / "results" / "tables", ROOT / "results" / "figures"
 TAB.mkdir(parents=True, exist_ok=True)
 FIG.mkdir(parents=True, exist_ok=True)
-LEVELS = [0.50, 0.60, 0.70, 0.80, 0.90, 0.95]
-HIGH = [0.80, 0.90, 0.95]
-MODELS = ["ridge", "gbm", "lstm"]
 NAME = {"ridge": "Ridge", "gbm": "Gradient boosting", "lstm": "LSTM"}
-CAP, SUBSETS = 125.0, ["FD001", "FD004"]
-BANDS = [(0, 40), (40, 80), (80, 125)]
-
-
-def nasa_mean(p, y):
-    d = p - y
-    return float(np.mean(np.where(d < 0, np.exp(-d / 13) - 1, np.exp(d / 10) - 1)))
-
-
-def interval_score(lo, hi, y, a):
-    return (hi - lo) + (2 / a) * (lo - y) * (y < lo) + (2 / a) * (y - hi) * (y > hi)
-
-
-def intervals(z, m, method, L):
-    p = z[f"{m}_point"]
-    if method == "native":
-        return z[f"{m}_native_lo_{L}"], z[f"{m}_native_hi_{L}"]
-    q = float(z[f"{m}_cq_{L}"])
-    return p - q, p + q
 
 
 def collect():
@@ -49,7 +43,7 @@ def collect():
         y, yraw, u = z["y"], z["y_raw"], z["unit"]
         for m in MODELS:
             p = z[f"{m}_point"]
-            pc = np.clip(p, 0, CAP)
+            pc = clip_to_range(p)
             base = {"subset": fd, "seed": seed, "model": m}
             rows.append(
                 {
@@ -59,7 +53,7 @@ def collect():
                     "MAE": float(np.mean(np.abs(pc - y))),
                     "RMSE": float(np.sqrt(np.mean((pc - y) ** 2))),
                     "RMSE_unclipped": float(np.sqrt(np.mean((p - y) ** 2))),
-                    "NASA_mean_raw": nasa_mean(p, yraw),
+                    "NASA_mean_raw": nasa_score(p, yraw),
                 }
             )
             for e, ae in zip(u, np.abs(pc - y)):
@@ -75,9 +69,9 @@ def collect():
                 )
             for method in ("native", "conformal"):
                 for L in LEVELS:
-                    lo, hi = intervals(z, m, method, L)
+                    lo, hi = interval_bounds(z, m, method, L)
                     inf = ~np.isfinite(hi)
-                    lc, hc = np.clip(lo, 0, CAP), np.clip(hi, 0, CAP)
+                    lc, hc = clip_to_range(lo), clip_to_range(hi)
                     cov = (y >= lc) & (y <= hc)
                     w = hc - lc
                     isc = interval_score(lc, hc, y, 1 - L)
@@ -95,7 +89,7 @@ def collect():
                         "PICP_uncapped_pts": float(cov[unc].mean()),
                     }
                     for a, b in BANDS:
-                        s = (y > a) & (y <= b) if a > 0 else (y <= b)
+                        s = band_mask(y, a, b)
                         r[f"PICP_band_{a}-{b}"] = float(cov[s].mean())
                         r[f"n_band_{a}-{b}"] = int(s.sum())
                     rows.append(r)

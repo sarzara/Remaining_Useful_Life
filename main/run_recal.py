@@ -5,7 +5,7 @@ point predictions reproduce the saved main-study outputs, then builds recalibrat
 calibration engines:
   * isotonic recalibration (Kuleshov et al., 2018): map nominal quantile levels through the
     engine-weighted empirical CDF of the calibration PIT values (all three models);
-  * variance scaling (Levi et al., 2019): sigma * s with s^2 = engine-weighted mean squared z (Ridge, LSTM).
+  * variance scaling (Levi et al., 2022): sigma * s with s^2 = engine-weighted mean squared z (Ridge, LSTM).
 Saves results/raw_recal/{FD}_seed{s}.npz. No metric is computed here.
 
 Usage: python run_recal.py FD001 0
@@ -25,8 +25,6 @@ import run_main as RM
 from run_main import LEVELS, QUANTS
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from data import load, regime_stats, normalise, windows  # noqa: E402
-from models import handcrafted  # noqa: E402
 import conformal as C  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
@@ -70,53 +68,49 @@ def main(fd, seed):
     t0 = time.time()
     OUT.mkdir(parents=True, exist_ok=True)
     saved = dict(np.load(ROOT / "results" / "raw" / f"{fd}_seed{seed}.npz"))
-    S, T = load(fd, "train"), load(fd, "test")
-    fit_u, val_u, cal_u = RM.split_engines(S.unit.values, seed)
-    stats = regime_stats(S[S.unit.isin(np.r_[fit_u, val_u])])
-    Xs = normalise(S, stats)
-    Xt = normalise(T, stats)
-
-    def sub(units):
-        m = S.unit.isin(units).values
-        return windows(S[m].reset_index(drop=True), Xs[m])
-
-    (Xf, yf, _, _), (Xv, yv, _, _), (Xc, yc, _, uc) = sub(fit_u), sub(val_u), sub(cal_u)
-    Xte, yte, _, ute = windows(T, Xt, last_only=True)
-    Ff, Fv, Fc, Fte = map(handcrafted, (Xf, Xv, Xc, Xte))
-    w = C.unit_weights(uc)
+    d = RM.prepare_data(fd, seed)
+    X_fit, y_fit, X_val, y_val = d.X_fit, d.y_fit, d.X_val, d.y_val
+    X_cal, y_cal, X_test, y_test = d.X_cal, d.y_cal, d.X_test, d.y_test
+    F_fit, F_val, F_cal, F_test = d.F_fit, d.F_val, d.F_cal, d.F_test
+    test_engines = d.test_engines
+    w = C.unit_weights(d.engine_of_cal_window)  # each calibration engine has total weight 1
 
     # re-fit (identical calls to run_main.py)
-    rp, rinfo = RM.fit_ridge(Ff, yf, Fv, yv)
-    gp, gq, _ = RM.fit_lgbm(Ff, yf, Fv, yv, seed)
-    net, _ = RM.train_lstm(Xf, yf, Xv, yv, seed=1000 + seed)
+    ridge_predict, ridge_info = RM.fit_ridge(F_fit, y_fit, F_val, y_val)
+    gbm_point, gbm_quantiles, _ = RM.fit_gbm(F_fit, y_fit, F_val, y_val, seed)
+    net, _ = RM.train_lstm(X_fit, y_fit, X_val, y_val, seed=1000 + seed)
 
-    pred = {"ridge": rp(Fte), "gbm": gp(Fte), "lstm": RM.predict_lstm(net, Xte)[0]}
+    pred = {
+        "ridge": ridge_predict(F_test),
+        "gbm": gbm_point.predict(F_test),
+        "lstm": RM.predict_lstm(net, X_test)[0],
+    }
     check = {m: float(np.max(np.abs(pred[m] - saved[f"{m}_point"]))) for m in pred}
     if max(check.values()) > 1e-3:
         raise RuntimeError(f"re-fit does not reproduce the main study: {check}")
 
-    out = {"y": yte, "unit": ute}
+    out = {"y": y_test, "unit": test_engines}
     meta = {
         "subset": fd,
         "seed": seed,
         "reproduction_max_abs_diff": check,
-        "n_cal_engines": len(cal_u),
+        "n_cal_engines": len(d.cal_engines),
     }
 
     # --- Gaussian models: Ridge (constant sigma) and LSTM (heteroscedastic)
-    mu_lstm_c, var_lstm_c = RM.predict_lstm(net, Xc)
-    mu_lstm_t, var_lstm_t = RM.predict_lstm(net, Xte)
+    mu_lstm_c, var_lstm_c = RM.predict_lstm(net, X_cal)
+    mu_lstm_t, var_lstm_t = RM.predict_lstm(net, X_test)
     gauss = {
         "ridge": (
-            rp(Fc),
-            np.full(len(yc), rinfo["sigma"]),
+            ridge_predict(F_cal),
+            np.full(len(y_cal), ridge_info["sigma"]),
             pred["ridge"],
-            np.full(len(yte), rinfo["sigma"]),
+            np.full(len(y_test), ridge_info["sigma"]),
         ),
         "lstm": (mu_lstm_c, np.sqrt(var_lstm_c), mu_lstm_t, np.sqrt(var_lstm_t)),
     }
     for m, (mc, sc, mt, st) in gauss.items():
-        z = (yc - mc) / sc
+        z = (y_cal - mc) / sc
         pit = norm.cdf(z)
         s = float(np.sqrt(np.sum(w * z**2) / w.sum()))
         meta[f"{m}_varscale_s"] = s
@@ -133,8 +127,9 @@ def main(fd, seed):
             out[f"{m}_vs_lo_{L}"], out[f"{m}_vs_hi_{L}"] = mt - zL * s * st, mt + zL * s * st
 
     # --- gradient boosting: quantile-based CDF
-    Qc, Qt = gq(Fc), gq(Fte)
-    pit = gbm_pit(Qc, yc)
+    Qc, _ = RM.predict_quantiles(gbm_quantiles, F_cal)
+    Qt, _ = RM.predict_quantiles(gbm_quantiles, F_test)
+    pit = gbm_pit(Qc, y_cal)
     out["gbm_cal_pit"] = pit
     for L in LEVELS:
         tl, th = wquantile(pit, w, (1 - L) / 2), wquantile(pit, w, (1 + L) / 2)

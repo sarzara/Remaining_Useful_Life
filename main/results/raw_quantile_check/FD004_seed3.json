@@ -1,0 +1,69 @@
+{
+ "subset": "FD004",
+ "seed": 3,
+ "quantile_models": {
+  "0.025": {
+   "iterations": 327,
+   "val_pinball_best": 0.959949345321232,
+   "val_pinball_500": 1.0026947745855865
+  },
+  "0.05": {
+   "iterations": 234,
+   "val_pinball_best": 1.5582822555274358,
+   "val_pinball_500": 1.5823390796350336
+  },
+  "0.1": {
+   "iterations": 206,
+   "val_pinball_best": 2.4509176394969123,
+   "val_pinball_500": 2.590933294139285
+  },
+  "0.15": {
+   "iterations": 194,
+   "val_pinball_best": 3.1978634617847947,
+   "val_pinball_500": 3.3060462377501914
+  },
+  "0.2": {
+   "iterations": 171,
+   "val_pinball_best": 3.8385510068381676,
+   "val_pinball_500": 3.8879470926035253
+  },
+  "0.25": {
+   "iterations": 180,
+   "val_pinball_best": 4.290846363042752,
+   "val_pinball_500": 4.341899878774462
+  },
+  "0.75": {
+   "iterations": 251,
+   "val_pinball_best": 4.271371210773769,
+   "val_pinball_500": 4.2781315067803725
+  },
+  "0.8": {
+   "iterations": 339,
+   "val_pinball_best": 3.8919038633174297,
+   "val_pinball_500": 3.893135977571337
+  },
+  "0.85": {
+   "iterations": 411,
+   "val_pinball_best": 3.470661482147231,
+   "val_pinball_500": 3.4709383140328334
+  },
+  "0.9": {
+   "iterations": 400,
+   "val_pinball_best": 2.934468569654766,
+   "val_pinball_500": 2.9373632769413516
+  },
+  "0.95": {
+   "iterations": 1,
+   "val_pinball_best": 1.8288074080685486,
+   "val_pinball_500": 1.9139530548056285
+  },
+  "0.975": {
+   "iterations": 1,
+   "val_pinball_best": 0.9166125758657631,
+   "val_pinball_500": 0.9713919922142658
+  }
+ },
+ "crossing_rate_test": 0.8064516129032258,
+ "reproduction_max_abs_diff": 0.0,
+ "seconds": 47.26373028755188
+}

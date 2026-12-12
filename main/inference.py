@@ -9,20 +9,28 @@ averaged over the 5 seeds. Sensitivity: two-level bootstrap resampling seeds and
 
 from __future__ import annotations
 
+import sys
 from itertools import combinations
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from evaluation import (  # noqa: E402
+    BANDS,
+    HIGH,
+    LEVELS,
+    MODELS,
+    SUBSETS,
+    band_mask,
+    clip_to_range,
+    interval_bounds,
+)
+
 ROOT = Path(__file__).resolve().parent
 RAW, TAB = ROOT / "results" / "raw", ROOT / "results" / "tables"
-LEVELS = [0.50, 0.60, 0.70, 0.80, 0.90, 0.95]
-HIGH = [0.80, 0.90, 0.95]
-MODELS = ["ridge", "gbm", "lstm"]
-SUBSETS = ["FD001", "FD004"]
-CAP, B = 125.0, 2000
-BANDS = [(0, 40), (40, 80), (80, 125)]
+B = 2000  # bootstrap resamples
 
 
 def load_arrays(fd):
@@ -34,18 +42,14 @@ def load_arrays(fd):
         y = z["y"]
         for m in MODELS:
             p = z[f"{m}_point"]
-            pc = np.clip(p, 0, CAP)
+            pc = clip_to_range(p)
             A.setdefault((m, "abs"), []).append(np.abs(pc - y))
             A.setdefault((m, "sq"), []).append((pc - y) ** 2)
             A.setdefault((m, "abs_raw"), []).append(np.abs(p - y))
             for meth in ("native", "conformal"):
                 for L in LEVELS:
-                    if meth == "native":
-                        lo, hi = z[f"{m}_native_lo_{L}"], z[f"{m}_native_hi_{L}"]
-                    else:
-                        q = float(z[f"{m}_cq_{L}"])
-                        lo, hi = p - q, p + q
-                    lc, hc = np.clip(lo, 0, CAP), np.clip(hi, 0, CAP)
+                    lo, hi = interval_bounds(z, m, meth, L)
+                    lc, hc = clip_to_range(lo), clip_to_range(hi)
                     A.setdefault((m, "cov", meth, L), []).append(
                         ((y >= lc) & (y <= hc)).astype(float)
                     )
@@ -240,7 +244,7 @@ def run(two_level):
         # H4: conformal 90% coverage within true-RUL bands, paired model differences
         res, parts = False, []
         for lo_b, hi_b in BANDS:
-            mask = (y > lo_b) & (y <= hi_b) if lo_b > 0 else (y <= hi_b)
+            mask = band_mask(y, lo_b, hi_b)
             for a, b in pairs:
                 dd = diff_ci(
                     A,

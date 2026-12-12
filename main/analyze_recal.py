@@ -6,23 +6,29 @@ Writes results/tables/recal_*.csv and results/figures/fig5_recalibration.*   Usa
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scipy.stats import norm
 
-import analyze_main as AM  # figure style, interval score
-from inference import (
-    load_arrays,
-    diff_ci,
-    value_ci,
-    resolved,
-    LEVELS,
+import analyze_main as AM  # figure style
+import run_main as RM
+from inference import diff_ci, load_arrays, resolved, value_ci
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+import conformal as C  # noqa: E402
+from evaluation import (  # noqa: E402
+    BANDS,
     HIGH,
+    LEVELS,
     MODELS,
     SUBSETS,
-    CAP,
-    BANDS,
+    band_mask,
+    clip_to_range,
+    interval_bounds,
+    interval_score,
 )
 
 ROOT = Path(__file__).resolve().parent
@@ -50,25 +56,21 @@ def load_all(fd):
         z, r = dict(np.load(fm)), dict(np.load(fr))
         assert np.array_equal(z["unit"], r["unit"])
         for m in MODELS:
-            p = z[f"{m}_point"]
             for meth in ("native", "conformal", "iso", "vs"):
                 for L in LEVELS:
-                    if meth == "native":
-                        lo, hi = z[f"{m}_native_lo_{L}"], z[f"{m}_native_hi_{L}"]
-                    elif meth == "conformal":
-                        q = float(z[f"{m}_cq_{L}"])
-                        lo, hi = p - q, p + q
+                    if meth in ("native", "conformal"):
+                        lo, hi = interval_bounds(z, m, meth, L)
                     else:
                         if f"{m}_{meth}_lo_{L}" not in r:
                             continue
                         lo, hi = r[f"{m}_{meth}_lo_{L}"], r[f"{m}_{meth}_hi_{L}"]
-                    lc, hc = np.clip(lo, 0, CAP), np.clip(hi, 0, CAP)
+                    lc, hc = clip_to_range(lo), clip_to_range(hi)
                     if meth in ("iso", "vs"):
                         A.setdefault((m, "cov", meth, L), []).append(
                             ((y >= lc) & (y <= hc)).astype(float)
                         )
                         A.setdefault((m, "w", meth, L), []).append(hc - lc)
-                    A.setdefault((m, "is", meth, L), []).append(AM.interval_score(lc, hc, y, 1 - L))
+                    A.setdefault((m, "is", meth, L), []).append(interval_score(lc, hc, y, 1 - L))
                 if meth == "iso":
                     for L in LEVELS:
                         tl, th = r[f"{m}_iso_tau_{L}"]
@@ -163,7 +165,7 @@ def run():
                         }
                     )
                 for lo_b, hi_b in BANDS:
-                    mask = (y > lo_b) & (y <= hi_b) if lo_b > 0 else (y <= hi_b)
+                    mask = band_mask(y, lo_b, hi_b)
                     cov = A[(m, "cov", meth, 0.90)][:, mask].mean()
                     bands.append(
                         {
@@ -276,25 +278,12 @@ def lstm_tail_diagnostic():
     """Diagnostic: why variance scaling over-widens the LSTM intervals.
     Compares the maximum-likelihood scale factor with the factor that would give 90% coverage on the
     calibration windows, and the share of windows with |z| > 3 (Gaussian: 0.27%)."""
-    import sys
-    from scipy.stats import norm
-    import run_main as RM
-
-    sys.path.insert(0, str(ROOT.parents[0] / "src"))
-    from data import load, regime_stats, normalise, windows
-    import conformal as C
-
     rows = []
     for fd in SUBSETS:
-        S = load(fd, "train")
         for f in sorted(RAWR.glob(f"{fd}_seed*.npz")):
             seed = int(f.stem.split("seed")[1])
             r = np.load(f)
-            fit_u, val_u, cal_u = RM.split_engines(S.unit.values, seed)
-            Xs = normalise(S, regime_stats(S[S.unit.isin(np.r_[fit_u, val_u])]))
-            m = S.unit.isin(cal_u).values
-            _, _, _, uc = windows(S[m].reset_index(drop=True), Xs[m])
-            w = C.unit_weights(uc)
+            w = C.unit_weights(RM.prepare_data(fd, seed).engine_of_cal_window)
             w = w / w.sum()
             z = norm.ppf(np.clip(r["lstm_cal_pit"], 1e-12, 1 - 1e-12))
             o = np.argsort(np.abs(z))

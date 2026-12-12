@@ -26,7 +26,7 @@ def test_data_integrity():
 
         test = load(fd, "test")
         X = normalise(test, regime_stats(train))
-        Xw, y_capped, y_raw, units = windows(test, X, last_only=True)
+        Xw, _, y_raw, units = windows(test, X, last_only=True)
         assert len(Xw) == test.unit.nunique() and Xw.shape[1] == WINDOW
         official = pd.read_csv(RAW / f"RUL_{fd}.txt", header=None)[0].values
         assert np.allclose(y_raw, official), fd
@@ -98,7 +98,7 @@ def test_window_features():
 
 def test_interval_score():
     """Width only when the truth is inside; width plus 2/alpha times the miss otherwise."""
-    from analyze_main import interval_score
+    from evaluation import interval_score
 
     assert interval_score(40.0, 80.0, 60.0, 0.1) == 40.0
     assert np.isclose(interval_score(40.0, 80.0, 35.0, 0.1), 40.0 + 20 * 5)
