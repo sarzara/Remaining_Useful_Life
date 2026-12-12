@@ -1,4 +1,4 @@
-"""Analysis of the main study, exactly as pre-registered (PREREGISTRATION.md).
+"""Analysis of the main results: metrics, tables and figures.
 Writes results/tables/*.csv and results/figures/*.png|pdf.  Usage: python analyze_main.py"""
 from __future__ import annotations
 
@@ -253,7 +253,7 @@ def fig_bands(D):
                                      f"80–125\n(n={int(nb['n_band_80-125'])})"]); ax.set_title(f"{fd} — {meth}")
     axes[0, 0].set_ylabel("coverage at nominal 90%"); axes[1, 0].set_ylabel("coverage at nominal 90%")
     h, l = axes[0, 0].get_legend_handles_labels(); fig.legend(h, l, loc="outside lower center", ncol=3)
-    fig.suptitle("Coverage by true remaining life (exploratory, H4)", color=INK)
+    fig.suptitle("Coverage by true remaining life (H4)", color=INK)
     save(fig, "fig4_bands")
 
 

@@ -1,4 +1,4 @@
-"""Exploratory deviation D8 (see DEVIATIONS.md): epistemic uncertainty and locally adaptive conformal.
+"""Additional analysis: epistemic uncertainty and locally adaptive conformal.
 
 For one (subset, seed), with the main study's splits:
   * deep ensemble of 5 beta-NLL LSTMs (member 0 = the main-study LSTM);

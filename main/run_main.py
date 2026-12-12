@@ -1,4 +1,4 @@
-"""Main study (see PREREGISTRATION.md). One call = one (subset, seed).
+"""Main analysis. One call = one (subset, seed).
 
 Saves, for the official test set (last window per engine):
   point predictions, native interval bounds at every nominal level, and the
@@ -131,11 +131,11 @@ def fit_lgbm(Ff, yf, Fv, yv, seed):
     import lightgbm as lgb
     cb = [lgb.early_stopping(50, verbose=False)]
     point = lgb.LGBMRegressor(**lgb_params(seed, objective="l2")).fit(Ff, yf, eval_set=[(Fv, yv)], callbacks=cb)
-    # DEVIATION D1 (see DEVIATIONS.md): with LightGBM's quantile objective the upper-quantile models
+    # With LightGBM's quantile objective the upper-quantile models
     # (q >= 0.75) stay a constant 125 for every input, because boosting starts from the q-quantile of the
     # labels, which is the cap (about 30% of labels tie at 125), and never moves. Native quantiles are
     # therefore fitted with scikit-learn's histogram gradient boosting (same algorithm family), with the
-    # pre-registered settings where they translate: learning rate 0.03, 31 leaves, min 50 samples per leaf,
+    # same settings where they translate: learning rate 0.03, 31 leaves, min 50 samples per leaf,
     # fixed 500 iterations (no early stopping). Chosen on validation engines only.
     from sklearn.ensemble import HistGradientBoostingRegressor as HGB
     qm = {q: HGB(loss="quantile", quantile=q, learning_rate=0.03, max_iter=500, max_leaf_nodes=31,
@@ -224,7 +224,7 @@ def main(fd, seed):
     out["lstm_sd"] = sd_te
     meta["lstm"] = linfo
 
-    # validation-set point error (for reporting model fit; never used for selection beyond pre-registered rules)
+    # validation-set point error (for reporting model fit; never used for model selection)
     meta["val_rmse"] = {"ridge": float(np.sqrt(np.mean((rp(Fv) - yv) ** 2))),
                         "gbm": float(np.sqrt(np.mean((gp(Fv) - yv) ** 2))),
                         "lstm": float(np.sqrt(np.mean((predict_lstm(net, Xv)[0] - yv) ** 2)))}

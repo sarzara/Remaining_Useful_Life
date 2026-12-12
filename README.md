@@ -38,23 +38,21 @@ Seed-averaged over five runs; 95% engine-bootstrap intervals are in `main/result
 | **Models** | Ridge (Gaussian interval, constant width), LightGBM point model with quantile models (12 levels), 2-layer LSTM with mean and variance heads (β-NLL) |
 | **Intervals** | Native, and engine-weighted split conformal with finite-sample correction |
 | **Metrics** | PICP, MPIW, interval score, calibration error over 6 levels; RMSE, MAE |
-| **Statistics** | Paired engine bootstrap (2,000 resamples); hypotheses pre-registered |
+| **Statistics** | Paired engine bootstrap (2,000 resamples) over test engines |
 
 ## Repository structure
 
 ```
-main/                     Main study
-  PREREGISTRATION.md      Hypotheses H1–H4 and analysis plan, frozen before the main runs
-  PREREGISTRATION.sha256  Checksum of the pre-registration
-  DEVIATIONS.md           Every change after pre-registration (D1–D8), with reason and effect
+main/                     Experiments and analysis
   run_main.py             Trains the three models for one subset and seed
   analyze_main.py         Metrics, tables and figures
   inference.py            Hypothesis tests (paired engine bootstrap)
   extra_checks.py         Supporting analyses
-  run_recal.py, analyze_recal.py   Exploratory D7: isotonic recalibration, variance scaling
-  run_uq.py, analyze_uq.py         Exploratory D8: deep ensemble, MC dropout, CQR, normalised conformal
+  run_recal.py, analyze_recal.py   Additional analysis: isotonic recalibration, variance scaling
+  run_uq.py, analyze_uq.py         Additional analysis: deep ensemble, MC dropout, CQR, normalised conformal
   results/tables/         All result tables (CSV)
   results/figures/        All figures (PNG, PDF)
+  results/tables_lgbm_quantiles/   Results with the first (LightGBM) quantile models, for comparison
 src/                      Shared modules: data loading and windows, features, conformal methods; test_sanity.py
 RUL_colab.ipynb    Runs the whole study in Google Colab
 SHA256SUMS.txt            Checksums of the C-MAPSS files used
@@ -73,7 +71,7 @@ Requirements: Python 3.12 or newer (results were produced with 3.13), CPU only. 
    python inference.py
    python extra_checks.py
    ```
-3. Optional, exploratory analyses:
+3. Optional, additional analyses:
    ```bash
    for fd in FD001 FD004; do for s in 0 1 2 3 4; do python run_recal.py $fd $s; python run_uq.py $fd $s; done; done
    python analyze_recal.py
@@ -84,11 +82,11 @@ A Colab notebook that runs everything in one go: `RUL_colab.ipynb` (open it in G
 
 Re-runs with other library versions can differ in the third decimal place; the conclusions do not change.
 
-## Transparency
+## Scope
 
-- Hypotheses were pre-registered and frozen by checksum before the main experiments.
-- An earlier pilot study had seen the FD001 and FD004 test sets, so FD001 results are reported as exploratory and FD004 results as pre-specified but not blind.
-- All deviations from the plan are listed in `main/DEVIATIONS.md`.
+- The study is exploratory. The official test sets were also used while the methods were being developed, so the results should be confirmed on data that were not used before.
+- Test engines are never used for training, for choosing settings or for calibration.
+- The native quantile models use scikit-learn's histogram gradient boosting, because the LightGBM 0.75-quantile model was degenerate (it predicted a constant 125). Results with the LightGBM quantile models are kept in `main/results/tables_lgbm_quantiles/` and lead to the same conclusion.
 
 ## Data
 

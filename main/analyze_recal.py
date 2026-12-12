@@ -1,4 +1,4 @@
-"""Exploratory deviation D7: evaluation of post-hoc recalibration against native and conformal intervals.
+"""Additional analysis: evaluation of post-hoc recalibration against native and conformal intervals.
 Same evaluation as the main study (clipping to [0,125], seed-averaged per-engine values, engine bootstrap).
 Writes results/tables/recal_*.csv and results/figures/fig5_recalibration.*   Usage: python analyze_recal.py"""
 from __future__ import annotations
@@ -132,7 +132,7 @@ def run():
 
 
 def lstm_tail_diagnostic():
-    """Post-plan diagnostic (not in the D7 plan): why variance scaling over-widens the LSTM intervals.
+    """Diagnostic: why variance scaling over-widens the LSTM intervals.
     Compares the maximum-likelihood scale factor with the factor that would give 90% coverage on the
     calibration windows, and the share of windows with |z| > 3 (Gaussian: 0.27%)."""
     import sys
@@ -182,7 +182,7 @@ def figure(V):
           Line2D([], [], color=AM.INK2, lw=1.3, **style["conformal"], ms=5, label="split conformal"),
           Line2D([], [], color=AM.INK2, lw=2, **style["iso"], ms=5, label="isotonic recalibration (band: 95% engine bootstrap)")]
     fig.legend(handles=hs, loc="outside lower center", ncol=3)
-    fig.suptitle("Exploratory (D7): calibration curves after post-hoc isotonic recalibration; solid grey line = perfect calibration",
+    fig.suptitle("Calibration curves after post-hoc isotonic recalibration; solid grey line = perfect calibration",
                  color=AM.INK)
     AM.save(fig, "fig5_recalibration")
 

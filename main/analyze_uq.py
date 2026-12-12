@@ -1,4 +1,4 @@
-"""Exploratory deviation D8: evaluation of deep ensembles, MC dropout and locally adaptive conformal.
+"""Additional analysis: evaluation of deep ensembles, MC dropout and locally adaptive conformal.
 Same evaluation as the main study (clipping to [0,125], seed-averaged per-engine values, engine bootstrap).
 Writes results/tables/uq_*.csv and results/figures/fig6_uq.*   Usage: python analyze_uq.py"""
 from __future__ import annotations
@@ -26,7 +26,7 @@ def load_all(fd):
     A, y = load_arrays(fd)
     main = sorted((ROOT / "results" / "raw").glob(f"{fd}_seed*.npz"))
     uq = sorted(RAWU.glob(f"{fd}_seed*.npz"))
-    assert [f.name for f in main] == [f.name for f in uq], "D8 runs missing"
+    assert [f.name for f in main] == [f.name for f in uq], "run_uq.py outputs missing"
     for fm, fu in zip(main, uq):
         z, r = dict(np.load(fm)), dict(np.load(fu))
         assert np.array_equal(z["unit"], r["unit"]) and np.array_equal(z["y"], y)
@@ -158,7 +158,7 @@ def figure(V, Bd):
         ax.set_title(f"{fd}: near failure (true RUL \u2264 40), n = {int(g.n.iloc[0])} engines")
     h, l = axes[0, 0].get_legend_handles_labels()
     fig.legend(h, l, loc="outside lower center", ncol=4)
-    fig.suptitle("Exploratory (D8). Left: native calibration curves (band = 95% engine bootstrap). Right: width near failure, "
+    fig.suptitle("Left: native calibration curves (band = 95% engine bootstrap). Right: width near failure, "
                  "light = split conformal, solid = adaptive (CQR for GBM, normalised for LSTMs); labels = coverage", color=AM.INK, fontsize=9)
     AM.save(fig, "fig6_uq")
 

@@ -1,4 +1,4 @@
-"""Exploratory deviation D7 (see DEVIATIONS.md): post-hoc recalibration of the native intervals.
+"""Additional analysis: post-hoc recalibration of the native intervals.
 
 Re-fits the three models exactly as run_main.py (same seed, same splits), checks that the test-set
 point predictions reproduce the saved main-study outputs, then builds recalibrated intervals from the

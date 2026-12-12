@@ -1,10 +1,9 @@
-"""Hypothesis tests with explicit decision rules (deviation D2, see DEVIATIONS.md).
+"""Hypothesis tests with explicit decision rules.
 
-Pre-registered wording: a hypothesis is 'inconclusive when the 95% intervals do not separate
-the models'. The first analysis script decided H1-H3 from point estimates. Here every decision
+A hypothesis is inconclusive when the 95% intervals do not separate the models. Every decision
 uses paired bootstrap intervals of the model differences on BOTH rankings involved.
 
-Primary bootstrap (pre-registered): resample test engines (2,000x) using per-engine values
+Primary bootstrap: resample test engines (2,000x) using per-engine values
 averaged over the 5 seeds. Sensitivity: two-level bootstrap resampling seeds and engines.
 """
 from __future__ import annotations
@@ -133,7 +132,7 @@ def run(two_level):
                       "result": {"reversal": "supported", "agree": "not supported", "unresolved": "inconclusive"}[d],
                       "detail": "; ".join(f"{a}-{b}: dRMSE {px[(a,b)][0]:+.2f} [{px[(a,b)][1]:+.2f},{px[(a,b)][2]:+.2f}], "
                                           f"dCE {py[(a,b)][0]:+.3f} [{py[(a,b)][1]:+.3f},{py[(a,b)][2]:+.3f}]" for a, b in pairs)})
-        # H2: conformal PICP within +-0.05 (point estimate, as pre-registered) + CIs reported
+        # H2: conformal PICP within +-0.05 (point estimate) + CIs reported
         for L in HIGH:
             parts, ok = [], True
             for m in MODELS:
