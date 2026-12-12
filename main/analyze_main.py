@@ -269,75 +269,6 @@ def summarise(D, E):
     return pt, iv, ce, CI, P
 
 
-def hypotheses(D, ce, P):
-    out = []
-    acc = D[D.method == "point"].groupby(["subset", "model"]).RMSE.mean()
-    mae = D[D.method == "point"].groupby(["subset", "model"]).MAE.mean()
-    cem = ce.groupby(["subset", "model", "method"]).CE.mean()
-    iv = (
-        D[D.method != "point"]
-        .groupby(["subset", "model", "method", "level"])[["PICP", "MPIW"]]
-        .mean()
-    )
-    for fd in SUBSETS:
-        r_rmse = acc[fd].sort_values().index.tolist()
-        r_ce = cem.xs((fd, "native"), level=("subset", "method")).sort_values().index.tolist()
-        out.append(
-            {
-                "hypothesis": "H1",
-                "subset": fd,
-                "detail": f"RMSE rank {r_rmse}; native CE rank {r_ce}",
-                "result": "supported" if r_rmse != r_ce else "not supported",
-            }
-        )
-        bad = [
-            (m, L, round(iv.loc[(fd, m, "conformal", L), "PICP"], 3))
-            for m in MODELS
-            for L in HIGH
-            if abs(iv.loc[(fd, m, "conformal", L), "PICP"] - L) > 0.05
-        ]
-        out.append(
-            {
-                "hypothesis": "H2",
-                "subset": fd,
-                "detail": f"outside ±0.05: {bad}" if bad else "all within ±0.05",
-                "result": "supported" if not bad else "not supported",
-            }
-        )
-        r_mae = mae[fd].sort_values().index.tolist()
-        for L in HIGH:
-            r_w = (
-                iv.xs((fd, "conformal", L), level=("subset", "method", "level"))
-                .MPIW.sort_values()
-                .index.tolist()
-            )
-            # separation: are the MPIW differences between adjacent models resolved by the paired CI?
-            sep = []
-            for a, b in zip(r_w[:-1], r_w[1:]):
-                row = P[
-                    (P.subset == fd)
-                    & (P.metric == "MPIW")
-                    & (P.method == "conformal")
-                    & (P.level == L)
-                    & (((P.A == a) & (P.B == b)) | ((P.A == b) & (P.B == a)))
-                ]
-                sep.append(bool(((row.lo95 > 0) | (row.hi95 < 0)).iloc[0]))
-            res = "supported" if r_w == r_mae else "not supported"
-            if r_w != r_mae and not all(sep):
-                res = "inconclusive"
-            out.append(
-                {
-                    "hypothesis": "H3",
-                    "subset": fd,
-                    "detail": f"L={L}: MPIW rank {r_w}; MAE rank {r_mae}; adjacent pairs separated: {sep}",
-                    "result": res,
-                }
-            )
-    H = pd.DataFrame(out)
-    H.to_csv(TAB / "hypotheses_point_estimate_rule_v1.csv", index=False)
-    return H
-
-
 # ---------------------------------------------------------------- figures
 INK, INK2, MUTED, GRID, SURF = "#0b0b0b", "#52514e", "#898781", "#e1e0d9", "#fcfcfb"
 COL = {"ridge": "#2a78d6", "gbm": "#eb6834", "lstm": "#1baf7a"}
@@ -547,10 +478,8 @@ if __name__ == "__main__":
     D, E = collect()
     D.to_csv(TAB / "metrics_per_seed.csv", index=False)
     pt, iv, ce, CI, P = summarise(D, E)
-    H = hypotheses(D, ce, P)
     fig_calibration_curves(D, CI)
     fig_accuracy_vs_calibration(D, ce)
     fig_width(D)
     fig_bands(D)
-    print(H.to_string(index=False))
     print("done")

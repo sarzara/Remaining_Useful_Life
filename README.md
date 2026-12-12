@@ -19,9 +19,9 @@ Seed-averaged over five runs; 95% engine-bootstrap intervals are in `main/result
 
 | Model | RMSE FD001 | RMSE FD004 | 90% coverage, native (FD001 / FD004) | 90% coverage, conformal (FD001 / FD004) | 90% conformal width FD004 (cycles) |
 |---|---|---|---|---|---|
-| Ridge regression | 14.83 | 18.91 | 0.93 / 0.91 | 0.95 / 0.92 | 54.0 |
+| Ridge regression | 14.82 | 18.91 | 0.93 / 0.91 | 0.95 / 0.92 | 54.0 |
 | Gradient boosting | **12.63** | **15.02** | **0.85 / 0.83** | 0.94 / 0.92 | **45.4** |
-| LSTM (β-NLL) | 16.44 | 16.13 | 0.83 / 0.89 | 0.91 / 0.93 | 48.4 |
+| LSTM (β-NLL) | 16.40 | 16.12 | 0.83 / 0.89 | 0.91 / 0.93 | 48.4 |
 
 - **Native intervals:** the most accurate model (gradient boosting) is the worst calibrated, and it misses one-sidedly: it overestimates remaining life near failure.
 - **After split conformal:** all models are close to nominal coverage, and on FD004 interval width follows accuracy for every model pair.

@@ -248,9 +248,9 @@ def main(fd, seed):
     p_te = gp(Fte)
     native = {}
     for L in LEVELS:
-        q_low, q_high = round((1 - L) / 2, 3), round(
-            (1 + L) / 2, 3
-        )  # e.g. 0.05 and 0.95 for L = 0.90
+        # lower and upper quantile level, e.g. 0.05 and 0.95 for L = 0.90
+        q_low = round((1 - L) / 2, 3)
+        q_high = round((1 + L) / 2, 3)
         native[L] = (Q[:, column[q_low]], Q[:, column[q_high]])
     store("gbm", p_te, gp(Fc), native)
     meta["gbm"] = ginfo
